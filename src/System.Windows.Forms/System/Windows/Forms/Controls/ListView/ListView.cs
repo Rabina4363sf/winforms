@@ -2722,14 +2722,26 @@ public partial class ListView : Control
                         {
                             Rectangle subItemBounds = GetSubItemRect(itemIndex, nmcd->iSubItem);
 
-                            // For the first sub-item, the rectangle corresponds to the whole item.
-                            // We need to handle this case separately.
+                            // For the first sub-item, the rectangle corresponds to the whole item,
+                            // even if its column has been reordered.
                             if (nmcd->iSubItem == 0 && Items[itemIndex].SubItems.Count > 1)
                             {
-                                // Use the width for the first column header.
                                 if (_columnHeaders is not null)
                                 {
                                     subItemBounds.Width = _columnHeaders[0].Width;
+
+                                    if (_columnHeaders[0].DisplayIndex != 0)
+                                    {
+                                        int previousDisplayIndex = _columnHeaders[0].DisplayIndex - 1;
+                                        for (int i = 1; i < _columnHeaders.Length; i++)
+                                        {
+                                            if (_columnHeaders[i].DisplayIndex == previousDisplayIndex)
+                                            {
+                                                subItemBounds.X = GetSubItemRect(itemIndex, i).Right;
+                                                break;
+                                            }
+                                        }
+                                    }
                                 }
                             }
 

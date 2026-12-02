@@ -4140,6 +4140,55 @@ public class ListViewTests
         Assert.Equal(0, createdCallCount);
     }
 
+    [WinFormsTheory]
+    [InlineData(0, 1, false)]
+    [InlineData(0, 2, false)]
+    [InlineData(2, 0, false)]
+    [InlineData(0, 1, true)]
+    [InlineData(2, 0, true)]
+    public void ListView_DrawSubItem_FirstColumnReordered_UsesDisplayedBounds(int movedColumnIndex, int displayIndex, bool rightToLeftLayout)
+    {
+        using Form form = new();
+        ListView listView = new()
+        {
+            View = View.Details,
+            OwnerDraw = true,
+            AllowColumnReorder = true,
+            RightToLeft = rightToLeftLayout ? RightToLeft.Yes : RightToLeft.No,
+            RightToLeftLayout = rightToLeftLayout,
+            Size = new Size(500, 200)
+        };
+        listView.Columns.Add("A", 100);
+        listView.Columns.Add("B", 120);
+        listView.Columns.Add("C", 140);
+        listView.Items.Add(new ListViewItem(["A0", "B0", "C0"]));
+        form.Controls.Add(listView);
+
+        Rectangle? firstColumnBounds = null;
+        listView.DrawSubItem += (sender, e) =>
+        {
+            if (e.ColumnIndex == 0)
+            {
+                firstColumnBounds = e.Bounds;
+            }
+        };
+
+        form.Show();
+        listView.Columns[movedColumnIndex].DisplayIndex = displayIndex;
+        firstColumnBounds = null;
+        listView.Invalidate();
+        listView.Update();
+
+        ColumnHeader previousColumn = listView.Columns
+            .Cast<ColumnHeader>()
+            .Single(column => column.DisplayIndex == listView.Columns[0].DisplayIndex - 1);
+        Rectangle previousBounds = listView.GetSubItemRect(0, previousColumn.Index);
+
+        Assert.NotNull(firstColumnBounds);
+        Assert.Equal(previousBounds.Right, firstColumnBounds.Value.Left);
+        Assert.Equal(listView.Columns[0].Width, firstColumnBounds.Value.Width);
+    }
+
     public static IEnumerable<object[]> GetItemRect_InvokeCustomGetItemRect_TestData()
     {
         yield return new object[] { default(RECT), Rectangle.Empty };

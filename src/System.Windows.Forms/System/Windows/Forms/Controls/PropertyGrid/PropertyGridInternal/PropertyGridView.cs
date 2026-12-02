@@ -4023,6 +4023,24 @@ internal sealed partial class PropertyGridView :
         Invalidate();
     }
 
+    /// <summary>
+    ///  Updates the selected value without replacing an unfinished edit.
+    /// </summary>
+    internal void UpdateSelectedValue()
+    {
+        if (_editTextBox is null || _selectedGridEntry is null || EditTextBoxNeedsCommit)
+        {
+            return;
+        }
+
+        string value = _selectedGridEntry.GetPropertyTextValue();
+        if (_editTextBox.Text != value)
+        {
+            _editTextBox.Text = value;
+            _originalTextValue = value;
+        }
+    }
+
     public void Refresh(bool fullRefresh) => Refresh(fullRefresh, startRow: -1, endRow: -1);
 
     private void Refresh(bool fullRefresh, int startRow, int endRow)

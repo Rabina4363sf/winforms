@@ -1034,7 +1034,9 @@ public partial class PropertyGrid : ContainerControl, IComPropertyBrowser, IProp
                 // objects. Set it to null to avoid leaks.
                 _defaultEntry = null;
 
+                UpdatePropertyChangedSubscriptions(subscribe: false);
                 _selectedObjects = value is null ? [] : (object[])value.Clone();
+                UpdatePropertyChangedSubscriptions(subscribe: true);
 
                 SinkPropertyNotifyEvents();
                 SetFlag(Flags.PropertiesChanged, true);
@@ -1890,6 +1892,7 @@ public partial class PropertyGrid : ContainerControl, IComPropertyBrowser, IProp
 
             if (_selectedObjects is not null)
             {
+                UpdatePropertyChangedSubscriptions(subscribe: false);
                 _selectedObjects = null;
                 SinkPropertyNotifyEvents();
             }
@@ -2512,6 +2515,60 @@ public partial class PropertyGrid : ContainerControl, IComPropertyBrowser, IProp
                 break;
             }
         }
+    }
+
+    /// <summary>
+    ///  Keeps notifications attached only to the currently selected objects.
+    /// </summary>
+    private void UpdatePropertyChangedSubscriptions(bool subscribe)
+    {
+        if (_selectedObjects is null)
+        {
+            return;
+        }
+
+        HashSet<object> seen = new(ReferenceEqualityComparer.Instance);
+        foreach (object selectedObject in _selectedObjects)
+        {
+            if (selectedObject is INotifyPropertyChanged notifying && seen.Add(selectedObject))
+            {
+                if (subscribe)
+                {
+                    notifying.PropertyChanged += OnSelectedObjectPropertyChanged;
+                }
+                else
+                {
+                    notifying.PropertyChanged -= OnSelectedObjectPropertyChanged;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    ///  Updates displayed values when a selected object reports a change.
+    /// </summary>
+    private void OnSelectedObjectPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        if (InvokeRequired)
+        {
+            BeginInvoke(new PropertyChangedEventHandler(OnSelectedObjectPropertyChanged), sender, e);
+            return;
+        }
+
+        if (_gridView.InPropertySet)
+        {
+            ClearCachedValues();
+            _gridView.Invalidate();
+            return;
+        }
+
+        Refresh(clearCached: false);
+        _gridView.UpdateSelectedValue();
     }
 
     private void OnComponentRemoved(object? sender, ComponentEventArgs e)

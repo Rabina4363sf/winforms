@@ -4149,6 +4149,161 @@ public partial class PropertyGridTests
         callCount.Should().Be(2);
     }
 
+    [WinFormsTheory]
+    [InlineData(nameof(NotifyingPropertyGridObject.Name))]
+    [InlineData("")]
+    [InlineData(null)]
+    public void PropertyGrid_SelectedObject_PropertyChanged_UpdatesCachedValue(string propertyName)
+    {
+        NotifyingPropertyGridObject selected = new();
+        using PropertyGrid grid = new()
+        {
+            PropertySort = PropertySort.Alphabetical,
+            SelectedObject = selected
+        };
+        PropertyGridView view = grid.TestAccessor.Dynamic._gridView;
+        var entry = Assert.IsType<PropertyDescriptorGridEntry>(Assert.Single(view.TopLevelGridEntries));
+        using Bitmap bitmap = new(200, 30);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        Rectangle bounds = new(0, 0, bitmap.Width, bitmap.Height);
+
+        entry.PaintValue(graphics, bounds, bounds, default);
+        object cache = entry.TestAccessor.Dynamic._cacheItems;
+        var cachedValue = cache.GetType().GetField("LastValueString");
+        Assert.Equal("Initial", cachedValue.GetValue(cache));
+
+        selected.SetName("Updated", propertyName);
+        entry.PaintValue(graphics, bounds, bounds, default);
+
+        Assert.Equal("Updated", cachedValue.GetValue(cache));
+    }
+
+    [WinFormsFact]
+    public void PropertyGrid_SelectedObjects_NotificationSubscriptionsFollowSelectionAndDispose()
+    {
+        NotifyingPropertyGridObject first = new();
+        NotifyingPropertyGridObject second = new();
+        using PropertyGrid grid = new();
+
+        grid.SelectedObjects = [first, second];
+        Assert.Equal(1, first.SubscriberCount);
+        Assert.Equal(1, second.SubscriberCount);
+
+        grid.SelectedObjects = [second];
+        Assert.Equal(0, first.SubscriberCount);
+        Assert.Equal(1, second.SubscriberCount);
+
+        grid.SelectedObjects = [second, second];
+        Assert.Equal(1, second.SubscriberCount);
+
+        grid.Dispose();
+        Assert.Equal(0, second.SubscriberCount);
+    }
+
+    [WinFormsFact]
+    public void PropertyGrid_SelectedObject_PropertyChanged_PreservesUnfinishedEdit()
+    {
+        NotifyingPropertyGridObject selected = new();
+        using PropertyGrid grid = new()
+        {
+            Dock = DockStyle.Fill,
+            PropertySort = PropertySort.Alphabetical,
+            SelectedObject = selected
+        };
+        using Form form = new() { Controls = { grid } };
+        form.Show();
+        PropertyGridView view = grid.TestAccessor.Dynamic._gridView;
+        var entry = Assert.IsType<PropertyDescriptorGridEntry>(Assert.Single(view.TopLevelGridEntries));
+        grid.SelectedGridItem = entry;
+        view.Focus();
+        view.SelectGridEntry(entry, pageIn: false);
+        TextBox edit = view.TestAccessor.Dynamic.EditTextBox;
+        Assert.True(edit.Visible);
+        Assert.Equal("Initial", edit.Text);
+
+        selected.SetName("Updated", nameof(selected.Name));
+        Assert.Equal("Updated", edit.Text);
+
+        edit.Text = "Unfinished";
+        selected.SetName("Changed again", nameof(selected.Name));
+        Assert.Equal("Unfinished", edit.Text);
+    }
+
+    [WinFormsFact]
+    public void PropertyGrid_PropertyEdit_UpdatesDependentNotifiedValue()
+    {
+        DependentPropertyGridObject selected = new();
+        using PropertyGrid grid = new()
+        {
+            PropertySort = PropertySort.Alphabetical,
+            SelectedObject = selected
+        };
+        PropertyGridView view = grid.TestAccessor.Dynamic._gridView;
+        var entries = view.TopLevelGridEntries.OfType<PropertyDescriptorGridEntry>().ToArray();
+        PropertyDescriptorGridEntry name = Assert.Single(entries, entry => entry.PropertyName == nameof(selected.Name));
+        PropertyDescriptorGridEntry dependent = Assert.Single(entries, entry => entry.PropertyName == nameof(selected.Dependent));
+        using Bitmap bitmap = new(200, 30);
+        using Graphics graphics = Graphics.FromImage(bitmap);
+        Rectangle bounds = new(0, 0, bitmap.Width, bitmap.Height);
+
+        dependent.PaintValue(graphics, bounds, bounds, default);
+        object cache = dependent.TestAccessor.Dynamic._cacheItems;
+        var cachedValue = cache.GetType().GetField("LastValueString");
+        Assert.Equal("Initial!", cachedValue.GetValue(cache));
+
+        Assert.True(view.CommitValue(name, "Updated"));
+        dependent.PaintValue(graphics, bounds, bounds, default);
+        Assert.Equal("Updated!", cachedValue.GetValue(cache));
+    }
+
+    /// <summary>
+    ///  Provides a selected object that reports property changes.
+    /// </summary>
+    private sealed class NotifyingPropertyGridObject : INotifyPropertyChanged
+    {
+        private PropertyChangedEventHandler _propertyChanged;
+
+        public event PropertyChangedEventHandler PropertyChanged
+        {
+            add => _propertyChanged += value;
+            remove => _propertyChanged -= value;
+        }
+
+        public string Name { get; set; } = "Initial";
+
+        [Browsable(false)]
+        public int SubscriberCount => _propertyChanged?.GetInvocationList().Length ?? 0;
+
+        public void SetName(string value, string propertyName)
+        {
+            Name = value;
+            _propertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        }
+    }
+
+    /// <summary>
+    ///  Reports a dependent value when a property is edited.
+    /// </summary>
+    private sealed class DependentPropertyGridObject : INotifyPropertyChanged
+    {
+        private string _name = "Initial";
+
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        public string Name
+        {
+            get => _name;
+            set
+            {
+                _name = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Dependent)));
+            }
+        }
+
+        public string Dependent => $"{Name}!";
+    }
+
     [WinFormsFact]
     public void PropertyGrid_ResetSelectedProperty_Invoke_Success()
     {

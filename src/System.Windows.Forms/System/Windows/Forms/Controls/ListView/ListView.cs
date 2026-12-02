@@ -2724,22 +2724,21 @@ public partial class ListView : Control
 
                             // For the first sub-item, the rectangle corresponds to the whole item,
                             // even if its column has been reordered.
-                            if (nmcd->iSubItem == 0 && Items[itemIndex].SubItems.Count > 1)
+                            if (nmcd->iSubItem == 0
+                                && _columnHeaders is not null
+                                && (Items[itemIndex].SubItems.Count > 1 || _columnHeaders[0].DisplayIndex != 0))
                             {
-                                if (_columnHeaders is not null)
-                                {
-                                    subItemBounds.Width = _columnHeaders[0].Width;
+                                subItemBounds.Width = _columnHeaders[0].Width;
 
-                                    if (_columnHeaders[0].DisplayIndex != 0)
+                                if (_columnHeaders[0].DisplayIndex != 0)
+                                {
+                                    int previousDisplayIndex = _columnHeaders[0].DisplayIndex - 1;
+                                    for (int i = 1; i < _columnHeaders.Length; i++)
                                     {
-                                        int previousDisplayIndex = _columnHeaders[0].DisplayIndex - 1;
-                                        for (int i = 1; i < _columnHeaders.Length; i++)
+                                        if (_columnHeaders[i].DisplayIndex == previousDisplayIndex)
                                         {
-                                            if (_columnHeaders[i].DisplayIndex == previousDisplayIndex)
-                                            {
-                                                subItemBounds.X = GetSubItemRect(itemIndex, i).Right;
-                                                break;
-                                            }
+                                            subItemBounds.X = GetSubItemRect(itemIndex, i).Right;
+                                            break;
                                         }
                                     }
                                 }

@@ -4189,6 +4189,49 @@ public class ListViewTests
         Assert.Equal(listView.Columns[0].Width, firstColumnBounds.Value.Width);
     }
 
+    [WinFormsTheory]
+    [InlineData(0, 1)]
+    [InlineData(2, 0)]
+    public void ListView_DrawSubItem_SingleSubItemReordered_UsesDisplayedBounds(int movedColumnIndex, int displayIndex)
+    {
+        using Form form = new();
+        ListView listView = new()
+        {
+            View = View.Details,
+            OwnerDraw = true,
+            AllowColumnReorder = true,
+            Size = new Size(500, 200)
+        };
+        listView.Columns.Add("A", 100);
+        listView.Columns.Add("B", 120);
+        listView.Columns.Add("C", 140);
+        listView.Items.Add("A0");
+        form.Controls.Add(listView);
+
+        Rectangle? firstColumnBounds = null;
+        listView.DrawSubItem += (sender, e) => firstColumnBounds = e.Bounds;
+
+        form.Show();
+        listView.Invalidate();
+        listView.Update();
+        Assert.NotNull(firstColumnBounds);
+        Assert.True(firstColumnBounds.Value.Width > listView.Columns[0].Width);
+
+        listView.Columns[movedColumnIndex].DisplayIndex = displayIndex;
+        firstColumnBounds = null;
+        listView.Invalidate();
+        listView.Update();
+
+        ColumnHeader previousColumn = listView.Columns
+            .Cast<ColumnHeader>()
+            .Single(column => column.DisplayIndex == listView.Columns[0].DisplayIndex - 1);
+        Rectangle previousBounds = listView.GetSubItemRect(0, previousColumn.Index);
+
+        Assert.NotNull(firstColumnBounds);
+        Assert.Equal(previousBounds.Right, firstColumnBounds.Value.Left);
+        Assert.Equal(listView.Columns[0].Width, firstColumnBounds.Value.Width);
+    }
+
     public static IEnumerable<object[]> GetItemRect_InvokeCustomGetItemRect_TestData()
     {
         yield return new object[] { default(RECT), Rectangle.Empty };

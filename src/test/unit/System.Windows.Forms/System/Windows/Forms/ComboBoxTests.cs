@@ -3781,6 +3781,31 @@ public class ComboBoxTests
         Assert.Throws<ArgumentOutOfRangeException>("startIndex", () => control.FindStringExact("s", startIndex, ignoreCase: false));
     }
 
+    [WinFormsFact]
+    public void ComboBox_ProcessCmdKey_CtrlA_DropDownList_HandledWithoutChangingSelection()
+    {
+        using SubComboBox control = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+        control.Items.AddRange(["Alpha", "Bravo"]);
+        control.SelectedIndex = 1;
+        Message message = default;
+
+        Assert.True(control.ProcessCmdKey(ref message, Keys.Control | Keys.A));
+        Assert.Equal(1, control.SelectedIndex);
+    }
+
+    [WinFormsTheory]
+    [InlineData(ComboBoxStyle.DropDown)]
+    [InlineData(ComboBoxStyle.Simple)]
+    public void ComboBox_ProcessCmdKey_CtrlA_EditableStyle_SelectsText(ComboBoxStyle style)
+    {
+        using SubComboBox control = new() { DropDownStyle = style, Text = "Alpha Bravo" };
+        Message message = default;
+
+        Assert.True(control.ProcessCmdKey(ref message, Keys.Control | Keys.A));
+        Assert.Equal(0, control.SelectionStart);
+        Assert.Equal(control.Text.Length, control.SelectionLength);
+    }
+
     private void SendCtrlBackspace(SubComboBox tb)
     {
         Message message = default;

@@ -3052,6 +3052,11 @@ public partial class ComboBox : ListControl
 
         if (!returnedValue && keyData == (Keys.Control | Keys.A))
         {
+            if (DropDownStyle == ComboBoxStyle.DropDownList)
+            {
+                return true;
+            }
+
             Select(0, Text.Length);
             SelectedText = Text;
             SelectionStart = 0;

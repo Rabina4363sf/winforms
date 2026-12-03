@@ -3050,11 +3050,13 @@ public partial class ComboBox : ListControl
     {
         bool returnedValue = base.ProcessCmdKey(ref msg, keyData);
 
-        if (!returnedValue
-            && DropDownStyle != ComboBoxStyle.DropDownList
-            && keyData == (Keys.Control | Keys.A))
+        if (!returnedValue && keyData == (Keys.Control | Keys.A))
         {
-            Select(0, Text.Length);
+            if (DropDownStyle == ComboBoxStyle.DropDownList)
+            {
+                return true;
+            }
+            
             SelectedText = Text;
             SelectionStart = 0;
             SelectionLength = Text.Length;

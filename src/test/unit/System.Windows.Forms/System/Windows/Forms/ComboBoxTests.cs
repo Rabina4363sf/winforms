@@ -5,6 +5,8 @@
 
 using System.ComponentModel;
 using System.Drawing;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Windows.Forms.TestUtilities;
 using Moq;
 using Windows.Win32.System.Variant;
@@ -3784,7 +3786,7 @@ public class ComboBoxTests
     [WinFormsTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ComboBox_ProcessCmdKey_CtrlA_DropDownList_LeavesKeyForNativeSearch(bool createHandle)
+    public void ComboBox_ProcessCmdKey_CtrlA_DropDownList_HandlesKeyWithoutChangingSelection(bool createHandle)
     {
         using SubComboBox control = new() { DropDownStyle = ComboBoxStyle.DropDownList };
         control.Items.AddRange(["Alpha", "Bravo"]);
@@ -3797,9 +3799,41 @@ public class ComboBoxTests
         }
 
         Assert.Equal(createHandle, control.IsHandleCreated);
-        Assert.False(control.ProcessCmdKey(ref message, Keys.Control | Keys.A));
+        Assert.True(control.ProcessCmdKey(ref message, Keys.Control | Keys.A));
         Assert.Equal(createHandle, control.IsHandleCreated);
         Assert.Equal(1, control.SelectedIndex);
+    }
+
+    [WinFormsFact]
+    public unsafe void ComboBox_ProcessCmdKey_CtrlA_DropDownList_WithCallWndProcHook_HandlesKey()
+    {
+        s_callWndProcHookCount = 0;
+        HHOOK hook = PInvoke.SetWindowsHookEx(
+            WINDOWS_HOOK_ID.WH_CALLWNDPROC,
+            &CallWndProcHook,
+            HINSTANCE.Null,
+            PInvokeCore.GetCurrentThreadId());
+        Assert.False(hook.IsNull);
+
+        try
+        {
+            using SubComboBox control = new() { DropDownStyle = ComboBoxStyle.DropDownList };
+            control.Items.AddRange(["Alpha", "Bravo"]);
+            control.SelectedIndex = 1;
+            Assert.NotEqual(IntPtr.Zero, control.Handle);
+
+            PInvokeCore.SendMessage(control, PInvokeCore.WM_NULL);
+            Assert.True(s_callWndProcHookCount > 0);
+
+            Message message = default;
+            Assert.True(control.ProcessCmdKey(ref message, Keys.Control | Keys.A));
+            Assert.Equal(1, control.SelectedIndex);
+        }
+        finally
+        {
+            Assert.True(PInvoke.UnhookWindowsHookEx(hook));
+            s_callWndProcHookCount = 0;
+        }
     }
 
     [WinFormsTheory]
@@ -3819,6 +3853,16 @@ public class ComboBoxTests
     {
         Message message = default;
         tb.ProcessCmdKey(ref message, Keys.Control | Keys.Back);
+    }
+
+    [ThreadStatic]
+    private static int s_callWndProcHookCount;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static LRESULT CallWndProcHook(int code, WPARAM wParam, LPARAM lParam)
+    {
+        s_callWndProcHookCount++;
+        return PInvoke.CallNextHookEx(default, code, wParam, lParam);
     }
 
     [WinFormsFact]

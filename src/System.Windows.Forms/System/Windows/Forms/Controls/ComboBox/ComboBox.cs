@@ -3056,7 +3056,8 @@ public partial class ComboBox : ListControl
             {
                 return true;
             }
-            
+
+            Select(0, Text.Length);
             SelectedText = Text;
             SelectionStart = 0;
             SelectionLength = Text.Length;

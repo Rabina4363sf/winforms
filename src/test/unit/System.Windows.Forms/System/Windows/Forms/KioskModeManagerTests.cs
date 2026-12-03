@@ -985,6 +985,74 @@ public class KioskModeManagerTests
     }
 
     [WinFormsFact]
+    public void KioskModeManager_ReusedDialog_StillRespondsToFullScreenKey()
+    {
+        using Form dialog = new();
+        using KioskModeManager manager = new() { ContainerControl = dialog };
+        int shownCount = 0;
+        bool toggledOnSecondShow = false;
+        dialog.Shown += (_, _) =>
+        {
+            shownCount++;
+            if (shownCount == 2)
+            {
+                Message keyDown = Message.Create(dialog.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.F11, 0);
+                Application.FilterMessage(ref keyDown);
+                toggledOnSecondShow = manager.FullScreen;
+                manager.FullScreen = false;
+            }
+
+            dialog.DialogResult = DialogResult.OK;
+        };
+
+        Assert.Equal(DialogResult.OK, dialog.ShowDialog());
+        Assert.False(dialog.IsDisposed);
+        Assert.False(dialog.IsHandleCreated);
+        using Form unrelated = new();
+        Message unrelatedKey = Message.Create(unrelated.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.F11, 0);
+        Application.FilterMessage(ref unrelatedKey);
+        Assert.False(dialog.IsHandleCreated);
+        Assert.Equal(DialogResult.OK, dialog.ShowDialog());
+        Assert.Equal(2, shownCount);
+        Assert.True(toggledOnSecondShow);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_OwnerCloseException_RestoresPreviouslyProcessedOwnedForms()
+    {
+        using Form owner = new();
+        using Form first = new() { Owner = owner };
+        using Form second = new() { Owner = owner };
+        using KioskModeManager firstManager = new() { ContainerControl = first, FullScreen = true };
+        using KioskModeManager secondManager = new() { ContainerControl = second, FullScreen = true };
+        int closingCount = 0;
+        Form earlier = null;
+        first.FormClosing += OnChildClosing;
+        second.FormClosing += OnChildClosing;
+
+        void OnChildClosing(object sender, FormClosingEventArgs e)
+        {
+            if (++closingCount == 1)
+            {
+                earlier = (Form)sender!;
+            }
+            else
+            {
+                throw new InvalidOperationException("The later child could not close.");
+            }
+        }
+
+        Message close = Message.Create(owner.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+        Assert.Throws<InvalidOperationException>(() => owner.TestAccessor.Dynamic.WmClose(ref close));
+
+        Assert.Equal(2, closingCount);
+        Assert.False(owner.IsDisposed);
+        Assert.NotNull(earlier);
+        Assert.Equal(FormBorderStyle.None, earlier.FormBorderStyle);
+        Assert.True(earlier == first ? firstManager.FullScreen : secondManager.FullScreen);
+    }
+
+    [WinFormsFact]
     public void KioskModeManager_ProcessMessage_KeyDownThenKeyUp_TogglesOnce()
     {
         using Form form = new();

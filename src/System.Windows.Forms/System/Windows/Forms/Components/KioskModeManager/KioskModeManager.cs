@@ -550,6 +550,19 @@ public class KioskModeManager : Component, ISupportInitialize
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
         SetFullScreenState(false);
+        if (_targetForm?.Modal != true)
+        {
+            DetachFromForm();
+        }
+
+        ReleasePowerRequest();
+    }
+
+    private void OnFormDisposed(object? sender, EventArgs e)
+    {
+        _pendingFullScreen = false;
+        _restoreFullScreenOnCancelledClose = false;
+        SetFullScreenState(false);
         DetachFromForm();
         ReleasePowerRequest();
     }
@@ -948,6 +961,7 @@ public class KioskModeManager : Component, ISupportInitialize
     {
         if (_targetForm is not null
             && !_targetForm.IsDisposed
+            && _targetForm.IsHandleCreated
             && (hwnd == _targetForm.HWND || PInvoke.IsChild(_targetForm, hwnd)))
         {
             return true;
@@ -1047,6 +1061,7 @@ public class KioskModeManager : Component, ISupportInitialize
             form.FormClosingStarted += _owner.OnFormClosingStarted;
             form.FormClosingCancelled += _owner.OnFormClosingCancelled;
             form.FormClosed += _owner.OnFormClosed;
+            form.Disposed += _owner.OnFormDisposed;
 
             if (form.IsHandleCreated)
             {
@@ -1063,6 +1078,7 @@ public class KioskModeManager : Component, ISupportInitialize
                 _form.FormClosingStarted -= _owner.OnFormClosingStarted;
                 _form.FormClosingCancelled -= _owner.OnFormClosingCancelled;
                 _form.FormClosed -= _owner.OnFormClosed;
+                _form.Disposed -= _owner.OnFormDisposed;
                 _form = null;
             }
 
@@ -1080,6 +1096,7 @@ public class KioskModeManager : Component, ISupportInitialize
             }
 
             AssignHandle(_form.HWND);
+            _owner.UpdatePowerRequest();
         }
 
         private void OnFormHandleDestroyed(object? sender, EventArgs e)

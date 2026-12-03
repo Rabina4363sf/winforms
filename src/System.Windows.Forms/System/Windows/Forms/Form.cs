@@ -6857,7 +6857,16 @@ public partial class Form : ContainerControl
                     {
                         if (mdiChild.IsHandleCreated)
                         {
-                            mdiChild.RaiseFormClosing(fe, raiseClosing: true);
+                            try
+                            {
+                                mdiChild.RaiseFormClosing(fe, raiseClosing: true);
+                            }
+                            catch
+                            {
+                                NotifyFormClosingCancelled();
+                                throw;
+                            }
+
                             if (fe.Cancel)
                             {
                                 // Set the Cancel property for the MDI Container's
@@ -6885,7 +6894,16 @@ public partial class Form : ContainerControl
                         // The modal loop normally raises the legacy Closing event. Raise it here
                         // so it can still cancel the close before the owner commits it.
                         // Call OnFormClosing on the child forms.
-                        ownedForm.RaiseFormClosing(cfe, raiseClosing: ownedForm.Modal);
+                        try
+                        {
+                            ownedForm.RaiseFormClosing(cfe, raiseClosing: ownedForm.Modal);
+                        }
+                        catch
+                        {
+                            NotifyFormClosingCancelled();
+                            throw;
+                        }
+
                         if (cfe.Cancel)
                         {
                             // Set the cancel flag for the Owner form

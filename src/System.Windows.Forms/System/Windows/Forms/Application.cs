@@ -1167,14 +1167,14 @@ public sealed partial class Application
             }
 
             s_exiting = true;
-            HashSet<Form>? processedForms = null;
+            Form.FormClosingScope closingScope = new();
 
             try
             {
                 // Raise the FormClosing and FormClosed events for each open form
                 if (s_forms?.Count > 0)
                 {
-                    processedForms = new(s_forms.Count);
+                    HashSet<Form> processedForms = new(s_forms.Count);
                     int version = s_forms.AddVersion;
                     // We need to iterate in backward order to not violate MDI closing events rules
                     for (int i = s_forms.Count - 1; i > -1; i--)
@@ -1187,15 +1187,10 @@ public sealed partial class Application
 
                         processedForms.Add(form);
                         // Here user can remove existing forms or add new
-                        if (form.RaiseFormClosingOnAppExit())
+                        if (form.RaiseFormClosingOnAppExit(closingScope))
                         {
                             // A form refused to close
                             e?.Cancel = true;
-
-                            foreach (Form processedForm in processedForms)
-                            {
-                                processedForm.NotifyFormClosingCancelled();
-                            }
 
                             processedForms.Clear();
                             return;
@@ -1212,7 +1207,7 @@ public sealed partial class Application
                         }
                     }
 
-                    processedForms.Clear();
+                    closingScope.Complete();
                     while (s_forms.Count > 0)
                     {
                         // We need to iterate in backward order to not violate MDI closing events rules
@@ -1234,14 +1229,7 @@ public sealed partial class Application
             }
             catch
             {
-                if (processedForms is not null)
-                {
-                    foreach (Form processedForm in processedForms)
-                    {
-                        processedForm.NotifyFormClosingCancelled();
-                    }
-                }
-
+                closingScope.Cancel(suppressExceptions: true);
                 throw;
             }
             finally

@@ -488,9 +488,16 @@ public class KioskModeManager : Component, ISupportInitialize
         _savedTopMost = targetForm.TopMost;
 
         ApplyFullScreen(targetForm);
-        SetFullScreenState(true);
-        _pendingFullScreen = false;
-        RestartMousePointerAutoHideTimer();
+        try
+        {
+            SetFullScreenState(true);
+        }
+        finally
+        {
+            _pendingFullScreen = false;
+            RestartMousePointerAutoHideTimer();
+        }
+
         return true;
     }
 
@@ -549,22 +556,31 @@ public class KioskModeManager : Component, ISupportInitialize
     {
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
-        SetFullScreenState(false);
-        if (_targetForm?.Modal != true)
+        try
         {
-            DetachFromForm();
+            SetFullScreenState(false);
         }
-
-        ReleasePowerRequest();
+        finally
+        {
+            if (_targetForm?.Modal != true)
+            {
+                DetachFromForm();
+            }
+        }
     }
 
     private void OnFormDisposed(object? sender, EventArgs e)
     {
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
-        SetFullScreenState(false);
-        DetachFromForm();
-        ReleasePowerRequest();
+        try
+        {
+            SetFullScreenState(false);
+        }
+        finally
+        {
+            DetachFromForm();
+        }
     }
 
     /// <summary>
@@ -750,6 +766,7 @@ public class KioskModeManager : Component, ISupportInitialize
         Form? targetForm = _containerControl as Form ?? _containerControl?.FindForm();
         if (!ReferenceEquals(_targetForm, targetForm))
         {
+            _restoreFullScreenOnCancelledClose = false;
             _targetForm = targetForm;
             UpdateFormObserver();
         }
@@ -1096,7 +1113,6 @@ public class KioskModeManager : Component, ISupportInitialize
             }
 
             AssignHandle(_form.HWND);
-            _owner.UpdatePowerRequest();
         }
 
         private void OnFormHandleDestroyed(object? sender, EventArgs e)

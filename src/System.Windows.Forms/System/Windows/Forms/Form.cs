@@ -5,6 +5,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.ComponentModel.Design;
 using System.Drawing;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms.Layout;
 using System.Windows.Forms.VisualStyles;
@@ -117,6 +118,7 @@ public partial class Form : ContainerControl
 
     private static readonly int s_propOwner = PropertyStore.CreateKey();
     private static readonly int s_propOwnedForms = PropertyStore.CreateKey();
+    private static readonly int s_propFormClosingScope = PropertyStore.CreateKey();
     private static readonly int s_propMaximizedBounds = PropertyStore.CreateKey();
 
     private static readonly int s_propMinTrackSize = PropertyStore.CreateKey();
@@ -3183,7 +3185,7 @@ public partial class Form : ContainerControl
     ///
     ///  Note we set a flag to determine if we've already called close or not.
     /// </summary>
-    internal bool CheckCloseDialog(bool closingOnly)
+    internal bool CheckCloseDialog(bool closingOnly, FormClosingScope? closingScope = null)
     {
         if (_dialogResult == DialogResult.None && Visible)
         {
@@ -3196,17 +3198,18 @@ public partial class Form : ContainerControl
             return true;
         }
 
+        closingScope ??= new();
         try
         {
             FormClosingEventArgs e = new(_closeReason, false);
 
             if (!CalledClosing)
             {
-                RaiseFormClosing(e, raiseClosing: true);
+                closingScope.RaiseClosing(this, e, raiseClosing: true);
                 if (e.Cancel)
                 {
                     _dialogResult = DialogResult.None;
-                    NotifyFormClosingCancelled();
+                    closingScope.Cancel();
                 }
                 else
                 {
@@ -4101,43 +4104,69 @@ public partial class Form : ContainerControl
     }
 
     /// <summary>
-    ///  Prepares window state before invoking even overridden closing handlers.
+    ///  Tracks the forms prepared for one close attempt independently of ownership changes.
     /// </summary>
-    private void RaiseFormClosing(FormClosingEventArgs e, bool raiseClosing = false)
+    internal sealed class FormClosingScope
     {
-        try
+        private readonly List<Form> _forms = [];
+
+        internal void RaiseClosing(Form form, FormClosingEventArgs e, bool raiseClosing = false)
         {
-            ((EventHandler?)Events[s_formClosingStartedEvent])?.Invoke(this, EventArgs.Empty);
-            if (raiseClosing)
+            if (!_forms.Contains(form))
             {
-#pragma warning disable WFDEV004 // Type or member is obsolete - compat
-                OnClosing(e);
-#pragma warning restore WFDEV004
+                _forms.Add(form);
             }
 
-            OnFormClosing(e);
-        }
-        catch
-        {
-            NotifyFormClosingCancelled();
-            throw;
-        }
-    }
+            try
+            {
+                ((EventHandler?)form.Events[s_formClosingStartedEvent])?.Invoke(form, EventArgs.Empty);
+                if (raiseClosing)
+                {
+#pragma warning disable WFDEV004 // Type or member is obsolete - compat
+                    form.OnClosing(e);
+#pragma warning restore WFDEV004
+                }
 
-    /// <summary>
-    ///  Resumes window modes for this form and children whose close was cancelled by their owner.
-    /// </summary>
-    internal void NotifyFormClosingCancelled()
-    {
-        ((EventHandler?)Events[s_formClosingCancelledEvent])?.Invoke(this, EventArgs.Empty);
-        foreach (Form child in MdiChildren)
-        {
-            child.NotifyFormClosingCancelled();
+                form.OnFormClosing(e);
+            }
+            catch
+            {
+                Cancel(suppressExceptions: true);
+                throw;
+            }
         }
 
-        foreach (Form ownedForm in OwnedForms)
+        internal void Complete() => _forms.Clear();
+
+        internal void Cancel(bool suppressExceptions = false)
         {
-            ownedForm.NotifyFormClosingCancelled();
+            Form[] forms = [.. _forms];
+            _forms.Clear();
+            Exception? firstException = null;
+            foreach (Form form in forms)
+            {
+                if (form.Events[s_formClosingCancelledEvent] is not EventHandler handlers)
+                {
+                    continue;
+                }
+
+                foreach (EventHandler handler in handlers.GetInvocationList())
+                {
+                    try
+                    {
+                        handler(form, EventArgs.Empty);
+                    }
+                    catch (Exception ex) when (!ex.IsCriticalException())
+                    {
+                        firstException ??= ex;
+                    }
+                }
+            }
+
+            if (!suppressExceptions && firstException is not null)
+            {
+                ExceptionDispatchInfo.Throw(firstException);
+            }
         }
     }
 
@@ -4977,8 +5006,9 @@ public partial class Form : ContainerControl
     ///  Raises the FormClosing event for this form when Application.Exit is called.
     ///  Returns e.Cancel returned by the event handler.
     /// </summary>
-    internal bool RaiseFormClosingOnAppExit()
+    internal bool RaiseFormClosingOnAppExit(FormClosingScope? closingScope = null)
     {
+        closingScope ??= new();
         FormClosingEventArgs e = new(CloseReason.ApplicationExitCall, false);
         // e.Cancel = !Validate(true);    This would cause a breaking change between v2.0 and v1.0/v1.1 in case validation fails.
         if (!Modal)
@@ -4992,7 +5022,7 @@ public partial class Form : ContainerControl
                 {
                     if (ownedForms[i] is not null && !Application.OpenForms.Contains(ownedForms[i]))
                     {
-                        ownedForms[i].RaiseFormClosing(fce);
+                        closingScope.RaiseClosing(ownedForms[i], fce);
                         if (fce.Cancel)
                         {
                             e.Cancel = true;
@@ -5003,10 +5033,10 @@ public partial class Form : ContainerControl
             }
         }
 
-        RaiseFormClosing(e);
+        closingScope.RaiseClosing(this, e);
         if (e.Cancel)
         {
-            NotifyFormClosingCancelled();
+            closingScope.Cancel();
         }
 
         return e.Cancel;
@@ -6819,6 +6849,14 @@ public partial class Form : ContainerControl
             return;
         }
 
+        FormClosingScope closingScope = new();
+        if (m.MsgInternal == PInvokeCore.WM_ENDSESSION
+            && Properties.TryGetValue(s_propFormClosingScope, out FormClosingScope? sessionClosingScope))
+        {
+            closingScope = sessionClosingScope;
+            Properties.RemoveValue(s_propFormClosingScope);
+        }
+
         FormClosingEventArgs e = new(CloseReason, false);
 
         // Pass 1 (WM_CLOSE & WM_QUERYENDSESSION)... Closing
@@ -6843,7 +6881,7 @@ public partial class Form : ContainerControl
                 // now would introduce a breaking change. User can always validate in the
                 // FormClosing event if they really need to.
 
-                e.Cancel = !CheckCloseDialog(true);
+                e.Cancel = !CheckCloseDialog(true, closingScope);
             }
             else
             {
@@ -6857,16 +6895,7 @@ public partial class Form : ContainerControl
                     {
                         if (mdiChild.IsHandleCreated)
                         {
-                            try
-                            {
-                                mdiChild.RaiseFormClosing(fe, raiseClosing: true);
-                            }
-                            catch
-                            {
-                                NotifyFormClosingCancelled();
-                                throw;
-                            }
-
+                            closingScope.RaiseClosing(mdiChild, fe, raiseClosing: true);
                             if (fe.Cancel)
                             {
                                 // Set the Cancel property for the MDI Container's
@@ -6894,16 +6923,7 @@ public partial class Form : ContainerControl
                         // The modal loop normally raises the legacy Closing event. Raise it here
                         // so it can still cancel the close before the owner commits it.
                         // Call OnFormClosing on the child forms.
-                        try
-                        {
-                            ownedForm.RaiseFormClosing(cfe, raiseClosing: ownedForm.Modal);
-                        }
-                        catch
-                        {
-                            NotifyFormClosingCancelled();
-                            throw;
-                        }
-
+                        closingScope.RaiseClosing(ownedForm, cfe, raiseClosing: ownedForm.Modal);
                         if (cfe.Cancel)
                         {
                             // Set the cancel flag for the Owner form
@@ -6913,12 +6933,16 @@ public partial class Form : ContainerControl
                     }
                 }
 
-                RaiseFormClosing(e, raiseClosing: true);
+                closingScope.RaiseClosing(this, e, raiseClosing: true);
             }
 
             if (m.MsgInternal == PInvokeCore.WM_QUERYENDSESSION)
             {
                 m.ResultInternal = (LRESULT)(BOOL)!e.Cancel;
+                if (!e.Cancel)
+                {
+                    Properties.AddValue(s_propFormClosingScope, closingScope);
+                }
             }
             else if (e.Cancel && (MdiParent is not null))
             {
@@ -6938,7 +6962,7 @@ public partial class Form : ContainerControl
 
         if (e.Cancel)
         {
-            NotifyFormClosingCancelled();
+            closingScope.Cancel();
         }
 
         // Pass 2 (WM_CLOSE & WM_ENDSESSION)... Fire closed

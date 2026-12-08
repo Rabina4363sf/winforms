@@ -988,9 +988,18 @@ public class KioskModeManagerTests
     public void KioskModeManager_ReusedDialog_StillRespondsToFullScreenKey()
     {
         using Form dialog = new();
-        using KioskModeManager manager = new() { ContainerControl = dialog };
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = dialog,
+            MousePointerAutoHideDelay = 3000,
+            TopMostInFullScreen = true
+        };
         int shownCount = 0;
         bool toggledOnSecondShow = false;
+        bool topMostOnSecondShow = false;
+        bool pointerHidden = false;
+        bool pointerShownOnMovement = false;
+        bool exitedOnEscape = false;
         dialog.Shown += (_, _) =>
         {
             shownCount++;
@@ -999,6 +1008,15 @@ public class KioskModeManagerTests
                 Message keyDown = Message.Create(dialog.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.F11, 0);
                 Application.FilterMessage(ref keyDown);
                 toggledOnSecondShow = manager.FullScreen;
+                topMostOnSecondShow = dialog.TopMost;
+                manager.TestAccessor.Dynamic.OnMousePointerAutoHideTimerTick(null, EventArgs.Empty);
+                pointerHidden = manager.TestAccessor.Dynamic._isCursorHidden;
+                Message mouseMove = Message.Create(dialog.Handle, (int)PInvokeCore.WM_MOUSEMOVE, 0, 0);
+                Application.FilterMessage(ref mouseMove);
+                pointerShownOnMovement = !manager.TestAccessor.Dynamic._isCursorHidden;
+                Message escape = Message.Create(dialog.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.Escape, 0);
+                Application.FilterMessage(ref escape);
+                exitedOnEscape = !manager.FullScreen && !dialog.TopMost;
                 manager.FullScreen = false;
             }
 
@@ -1015,6 +1033,10 @@ public class KioskModeManagerTests
         Assert.Equal(DialogResult.OK, dialog.ShowDialog());
         Assert.Equal(2, shownCount);
         Assert.True(toggledOnSecondShow);
+        Assert.True(topMostOnSecondShow);
+        Assert.True(pointerHidden);
+        Assert.True(pointerShownOnMovement);
+        Assert.True(exitedOnEscape);
     }
 
     [WinFormsFact]
@@ -1050,6 +1072,324 @@ public class KioskModeManagerTests
         Assert.NotNull(earlier);
         Assert.Equal(FormBorderStyle.None, earlier.FormBorderStyle);
         Assert.True(earlier == first ? firstManager.FullScreen : secondManager.FullScreen);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void KioskModeManager_CloseAbortedAfterOwnerChanged_RestoresPreparedForm(
+        bool applicationExit,
+        bool throwOnClosing)
+    {
+        using Form owner = new();
+        using Form child = new() { Owner = owner };
+        using KioskModeManager manager = new() { ContainerControl = child, FullScreen = true };
+        InvalidOperationException closingException = new("Closing failed.");
+        owner.FormClosing += (_, e) =>
+        {
+            child.Owner = null;
+            if (throwOnClosing)
+            {
+                throw closingException;
+            }
+
+            e.Cancel = true;
+        };
+        Message close = Message.Create(owner.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        Exception exception = Record.Exception(() =>
+        {
+            if (applicationExit)
+            {
+                Assert.True(owner.RaiseFormClosingOnAppExit());
+            }
+            else
+            {
+                owner.TestAccessor.Dynamic.WmClose(ref close);
+            }
+        });
+
+        Assert.Same(throwOnClosing ? closingException : null, exception);
+        Assert.Null(child.Owner);
+        Assert.False(child.IsDisposed);
+        Assert.True(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.None, child.FormBorderStyle);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void KioskModeManager_RollbackHandlerThrows_RestoresOtherFormsAndPreservesException(
+        bool applicationExit,
+        bool throwOnClosing)
+    {
+        using Form owner = new();
+        using Form first = new() { Owner = owner };
+        using Form second = new() { Owner = owner };
+        using KioskModeManager firstManager = new() { ContainerControl = first, FullScreen = true };
+        using KioskModeManager secondManager = new() { ContainerControl = second, FullScreen = true };
+        InvalidOperationException closingException = new("Closing failed.");
+        InvalidOperationException rollbackException = new("Rollback notification failed.");
+        int restoredCount = 0;
+        firstManager.FullScreenChanged += OnFullScreenChanged;
+        secondManager.FullScreenChanged += OnFullScreenChanged;
+
+        void OnFullScreenChanged(object sender, EventArgs e)
+        {
+            if (((KioskModeManager)sender).FullScreen && ++restoredCount == 1)
+            {
+                throw rollbackException;
+            }
+        }
+
+        owner.FormClosing += (_, e) =>
+        {
+            if (throwOnClosing)
+            {
+                throw closingException;
+            }
+
+            e.Cancel = true;
+        };
+        Message close = Message.Create(owner.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        Exception exception = Record.Exception(() =>
+        {
+            if (applicationExit)
+            {
+                owner.RaiseFormClosingOnAppExit();
+            }
+            else
+            {
+                owner.TestAccessor.Dynamic.WmClose(ref close);
+            }
+        });
+
+        Assert.Same(throwOnClosing ? closingException : rollbackException, exception);
+        Assert.Equal(2, restoredCount);
+        Assert.True(firstManager.FullScreen);
+        Assert.True(secondManager.FullScreen);
+        Assert.False(owner.IsDisposed);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KioskModeManager_ApplicationExitRollbackHandlerThrows_RestoresOtherForms(bool throwOnClosing)
+    {
+        using Form owner = new();
+        using Form first = new();
+        using Form second = new();
+        owner.Show();
+        first.Show(owner);
+        second.Show(owner);
+        using KioskModeManager firstManager = new() { ContainerControl = first, FullScreen = true };
+        using KioskModeManager secondManager = new() { ContainerControl = second, FullScreen = true };
+        InvalidOperationException closingException = new("Closing failed.");
+        InvalidOperationException rollbackException = new("Rollback notification failed.");
+        int restoredCount = 0;
+        firstManager.FullScreenChanged += OnFullScreenChanged;
+        secondManager.FullScreenChanged += OnFullScreenChanged;
+
+        void OnFullScreenChanged(object sender, EventArgs e)
+        {
+            if (((KioskModeManager)sender).FullScreen && ++restoredCount == 1)
+            {
+                throw rollbackException;
+            }
+        }
+
+        owner.FormClosing += (_, e) =>
+        {
+            if (throwOnClosing)
+            {
+                throw closingException;
+            }
+
+            e.Cancel = true;
+        };
+
+        Exception exception = Record.Exception(() => Application.Exit(new CancelEventArgs()));
+
+        Assert.Same(throwOnClosing ? closingException : rollbackException, exception);
+        Assert.Equal(2, restoredCount);
+        Assert.True(firstManager.FullScreen);
+        Assert.True(secondManager.FullScreen);
+        Assert.False(owner.IsDisposed);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KioskModeManager_MdiCloseAbortedAfterParentChanged_RestoresPreparedForm(bool throwOnClosing)
+    {
+        using Form parent = new() { IsMdiContainer = true };
+        using Form child = new() { MdiParent = parent };
+        parent.Show();
+        child.Show();
+        using KioskModeManager manager = new() { ContainerControl = child, FullScreen = true };
+        InvalidOperationException closingException = new("Closing failed.");
+        parent.FormClosing += (_, e) =>
+        {
+            child.MdiParent = null;
+            if (throwOnClosing)
+            {
+                throw closingException;
+            }
+
+            e.Cancel = true;
+        };
+        Message close = Message.Create(parent.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        Exception exception = Record.Exception(() => parent.TestAccessor.Dynamic.WmClose(ref close));
+
+        Assert.Same(throwOnClosing ? closingException : null, exception);
+        Assert.Null(child.MdiParent);
+        Assert.True(manager.FullScreen);
+        Assert.False(child.IsDisposed);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_EndSessionCancelledAfterOwnerChanged_RestoresPreparedForm()
+    {
+        using Form owner = new();
+        using Form child = new() { Owner = owner };
+        using KioskModeManager manager = new() { ContainerControl = child, FullScreen = true };
+        Message query = Message.Create(owner.Handle, (int)PInvokeCore.WM_QUERYENDSESSION, 0, 0);
+        owner.TestAccessor.Dynamic.WmClose(ref query);
+        Assert.False(manager.FullScreen);
+        child.Owner = null;
+        Message endSession = Message.Create(owner.Handle, (int)PInvokeCore.WM_ENDSESSION, 0, 0);
+
+        owner.TestAccessor.Dynamic.WmClose(ref endSession);
+
+        Assert.True(manager.FullScreen);
+        Assert.False(child.IsDisposed);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KioskModeManager_AlwaysOn_TargetCloses_RequestLastsUntilComponentDisposal(bool modal)
+    {
+        using Form form = new();
+        using KioskModeManager manager = new() { ContainerControl = form, AlwaysOn = true };
+        HANDLE request = manager.TestAccessor.Dynamic._powerRequestHandle;
+        Assert.False(request.IsNull);
+        if (modal)
+        {
+            form.Shown += (_, _) => form.DialogResult = DialogResult.OK;
+            Assert.Equal(DialogResult.OK, form.ShowDialog());
+        }
+        else
+        {
+            form.Dispose();
+        }
+
+        HANDLE requestAfterClose = manager.TestAccessor.Dynamic._powerRequestHandle;
+        Assert.Equal(request, requestAfterClose);
+
+        manager.Dispose();
+
+        HANDLE requestAfterDisposal = manager.TestAccessor.Dynamic._powerRequestHandle;
+        Assert.True(requestAfterDisposal.IsNull);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_ModalEndSessionCancelled_ReturnsToFullScreen()
+    {
+        using Form dialog = new();
+        using KioskModeManager manager = new() { ContainerControl = dialog };
+        bool restoredBeforeClosing = false;
+        bool resumedAfterCancellation = false;
+        dialog.Shown += (_, _) =>
+        {
+            manager.FullScreen = true;
+            Message query = Message.Create(dialog.Handle, (int)PInvokeCore.WM_QUERYENDSESSION, 0, 0);
+            dialog.TestAccessor.Dynamic.WmClose(ref query);
+            restoredBeforeClosing = !manager.FullScreen;
+            Message endSession = Message.Create(dialog.Handle, (int)PInvokeCore.WM_ENDSESSION, 0, 0);
+            dialog.TestAccessor.Dynamic.WmClose(ref endSession);
+            resumedAfterCancellation = manager.FullScreen;
+            manager.FullScreen = false;
+            dialog.DialogResult = DialogResult.OK;
+        };
+
+        Assert.Equal(DialogResult.OK, dialog.ShowDialog());
+
+        Assert.True(restoredBeforeClosing);
+        Assert.True(resumedAfterCancellation);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_RollbackHandlerThrows_RestartsMousePointerTimer()
+    {
+        using Form form = new();
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = form,
+            MousePointerAutoHideDelay = 3000,
+            FullScreen = true
+        };
+        InvalidOperationException closingException = new("Closing failed.");
+        form.FormClosing += (_, _) => throw closingException;
+        manager.FullScreenChanged += (_, _) =>
+        {
+            if (manager.FullScreen)
+            {
+                throw new InvalidOperationException("Rollback notification failed.");
+            }
+        };
+        Message close = Message.Create(form.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        Exception exception = Record.Exception(() => form.TestAccessor.Dynamic.WmClose(ref close));
+
+        Assert.Same(closingException, exception);
+        Assert.True(manager.FullScreen);
+        Timer timer = manager.TestAccessor.Dynamic._mousePointerAutoHideTimer;
+        Assert.True(timer.Enabled);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_TargetChangedDuringClosing_DoesNotResumeOnNewTarget()
+    {
+        using Form original = new();
+        using Form replacement = new();
+        using KioskModeManager manager = new() { ContainerControl = original, FullScreen = true };
+        original.FormClosing += (_, e) =>
+        {
+            manager.ContainerControl = replacement;
+            e.Cancel = true;
+        };
+        replacement.FormClosing += (_, e) => e.Cancel = true;
+        Message originalClose = Message.Create(original.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+        original.TestAccessor.Dynamic.WmClose(ref originalClose);
+        Assert.False(manager.FullScreen);
+        Message replacementClose = Message.Create(replacement.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        replacement.TestAccessor.Dynamic.WmClose(ref replacementClose);
+
+        Assert.False(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.Sizable, replacement.FormBorderStyle);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_TargetDisposedWhenNotificationThrows_DetachesMonitoring()
+    {
+        using Form form = new();
+        using KioskModeManager manager = new() { ContainerControl = form, FullScreen = true };
+        InvalidOperationException notificationException = new("Fullscreen notification failed.");
+        manager.FullScreenChanged += (_, _) => throw notificationException;
+
+        Exception exception = Record.Exception(form.Dispose);
+
+        Assert.Same(notificationException, exception);
+        Assert.Null(manager.TestAccessor.Dynamic._messageFilter);
+        Assert.Null(manager.TestAccessor.Dynamic._targetForm);
     }
 
     [WinFormsFact]

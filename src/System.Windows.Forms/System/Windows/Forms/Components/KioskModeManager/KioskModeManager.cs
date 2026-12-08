@@ -529,7 +529,7 @@ public class KioskModeManager : Component, ISupportInitialize
     /// </summary>
     private void OnFormClosingStarted(object? sender, EventArgs e)
     {
-        if (_isFullScreen)
+        if (ReferenceEquals(sender, _targetForm) && _isFullScreen)
         {
             _restoreFullScreenOnCancelledClose = true;
             ExitFullScreen();
@@ -541,6 +541,11 @@ public class KioskModeManager : Component, ISupportInitialize
     /// </summary>
     private void OnFormClosingCancelled(object? sender, EventArgs e)
     {
+        if (!ReferenceEquals(sender, _targetForm))
+        {
+            return;
+        }
+
         bool restore = _restoreFullScreenOnCancelledClose;
         _restoreFullScreenOnCancelledClose = false;
         if (restore && _targetForm is { IsDisposed: false, Disposing: false })
@@ -554,6 +559,11 @@ public class KioskModeManager : Component, ISupportInitialize
     /// </summary>
     private void OnFormClosed(object? sender, FormClosedEventArgs e)
     {
+        if (!ReferenceEquals(sender, _targetForm))
+        {
+            return;
+        }
+
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
         try
@@ -562,7 +572,7 @@ public class KioskModeManager : Component, ISupportInitialize
         }
         finally
         {
-            if (_targetForm?.Modal != true)
+            if (ReferenceEquals(sender, _targetForm) && _targetForm?.Modal != true)
             {
                 DetachFromForm();
             }
@@ -571,6 +581,11 @@ public class KioskModeManager : Component, ISupportInitialize
 
     private void OnFormDisposed(object? sender, EventArgs e)
     {
+        if (!ReferenceEquals(sender, _targetForm))
+        {
+            return;
+        }
+
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
         try
@@ -579,7 +594,10 @@ public class KioskModeManager : Component, ISupportInitialize
         }
         finally
         {
-            DetachFromForm();
+            if (ReferenceEquals(sender, _targetForm))
+            {
+                DetachFromForm();
+            }
         }
     }
 

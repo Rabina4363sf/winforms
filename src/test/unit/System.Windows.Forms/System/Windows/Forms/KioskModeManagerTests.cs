@@ -1039,6 +1039,102 @@ public class KioskModeManagerTests
         Assert.True(exitedOnEscape);
     }
 
+    [WinFormsTheory]
+    [InlineData(FormWindowState.Normal)]
+    [InlineData(FormWindowState.Maximized)]
+    public void KioskModeManager_ReusedDialog_QueuedInputAndTimer_PreserveWindowState(FormWindowState windowState)
+    {
+        using Form dialog = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(100, 100, 600, 400)
+        };
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = dialog,
+            MousePointerAutoHideDelay = 300,
+            TopMostInFullScreen = true,
+            AlwaysOn = true
+        };
+        HANDLE powerRequest = manager.TestAccessor.Dynamic._powerRequestHandle;
+        Exception failure = null;
+        Rectangle originalBounds = Rectangle.Empty;
+        Rectangle originalRestoreBounds = Rectangle.Empty;
+        int shownCount = 0;
+        int closingCount = 0;
+        bool restoredWhenClosing = true;
+        dialog.FormClosing += (_, _) =>
+        {
+            closingCount++;
+            restoredWhenClosing &= !manager.FullScreen
+                && !dialog.TopMost
+                && dialog.WindowState == windowState
+                && dialog.Bounds == originalBounds
+                && dialog.RestoreBounds == originalRestoreBounds;
+        };
+        dialog.Shown += async (_, _) =>
+        {
+            try
+            {
+                shownCount++;
+                dialog.WindowState = windowState;
+                await Task.Yield();
+                originalBounds = dialog.Bounds;
+                originalRestoreBounds = dialog.RestoreBounds;
+                Assert.True(PInvokeCore.PostMessage(dialog, PInvokeCore.WM_KEYDOWN, (nuint)Keys.F11));
+                await WaitForAsync(() => manager.FullScreen);
+                Assert.True(dialog.TopMost);
+                Assert.Equal(Screen.FromControl(dialog).Bounds, dialog.Bounds);
+                await WaitForAsync(() => manager.TestAccessor.Dynamic._isCursorHidden);
+
+                Assert.True(PInvokeCore.PostMessage(dialog, PInvokeCore.WM_MOUSEMOVE, lParam: PARAM.FromPoint(new Point(20, 20))));
+                await WaitForAsync(() => !manager.TestAccessor.Dynamic._isCursorHidden);
+                Assert.True(PInvokeCore.PostMessage(dialog, PInvokeCore.WM_KEYDOWN, (nuint)Keys.Escape));
+                await WaitForAsync(() => !manager.FullScreen);
+                Assert.False(dialog.TopMost);
+                Assert.Equal(windowState, dialog.WindowState);
+                Assert.Equal(originalBounds, dialog.Bounds);
+                Assert.Equal(originalRestoreBounds, dialog.RestoreBounds);
+                Assert.False(manager.TestAccessor.Dynamic._isCursorHidden);
+
+                Assert.True(PInvokeCore.PostMessage(dialog, PInvokeCore.WM_KEYDOWN, (nuint)Keys.F11));
+                await WaitForAsync(() => manager.FullScreen);
+                Assert.True(PInvokeCore.PostMessage(dialog, PInvokeCore.WM_CLOSE));
+            }
+            catch (Exception exception)
+            {
+                failure = exception;
+                dialog.DialogResult = DialogResult.Cancel;
+            }
+        };
+
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.Equal(DialogResult.Cancel, dialog.ShowDialog());
+            Assert.Null(failure);
+            Assert.False(dialog.IsDisposed);
+            Assert.False(dialog.IsHandleCreated);
+            Assert.True(restoredWhenClosing);
+            Assert.False(manager.TestAccessor.Dynamic._isCursorHidden);
+            Assert.Equal(powerRequest, (HANDLE)manager.TestAccessor.Dynamic._powerRequestHandle);
+        }
+
+        Assert.Equal(2, shownCount);
+        Assert.Equal(2, closingCount);
+        manager.Dispose();
+        Assert.True(((HANDLE)manager.TestAccessor.Dynamic._powerRequestHandle).IsNull);
+
+        static async Task WaitForAsync(Func<bool> condition)
+        {
+            for (int i = 0; i < 250 && !condition(); i++)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.True(condition(), "The queued input or real cursor timer did not produce the expected state.");
+        }
+    }
+
     [WinFormsFact]
     public void KioskModeManager_OwnerCloseException_RestoresPreviouslyProcessedOwnedForms()
     {
@@ -1119,13 +1215,22 @@ public class KioskModeManagerTests
     }
 
     [WinFormsTheory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
+    [InlineData(false, false, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 0)]
+    [InlineData(false, false, 1)]
+    [InlineData(false, true, 1)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 1)]
+    [InlineData(false, false, 2)]
+    [InlineData(false, true, 2)]
+    [InlineData(true, false, 2)]
+    [InlineData(true, true, 2)]
     public void KioskModeManager_RollbackHandlerThrows_RestoresOtherFormsAndPreservesException(
         bool applicationExit,
-        bool throwOnClosing)
+        bool throwOnClosing,
+        int exceptionKind)
     {
         using Form owner = new();
         using Form first = new() { Owner = owner };
@@ -1133,7 +1238,14 @@ public class KioskModeManagerTests
         using KioskModeManager firstManager = new() { ContainerControl = first, FullScreen = true };
         using KioskModeManager secondManager = new() { ContainerControl = second, FullScreen = true };
         InvalidOperationException closingException = new("Closing failed.");
-        InvalidOperationException rollbackException = new("Rollback notification failed.");
+#pragma warning disable CA2201 // Simulate runtime exceptions raised by application callbacks during rollback.
+        Exception rollbackException = exceptionKind switch
+        {
+            1 => new NullReferenceException("Rollback notification failed."),
+            2 => new IndexOutOfRangeException("Rollback notification failed."),
+            _ => new InvalidOperationException("Rollback notification failed.")
+        };
+#pragma warning restore CA2201
         int restoredCount = 0;
         firstManager.FullScreenChanged += OnFullScreenChanged;
         secondManager.FullScreenChanged += OnFullScreenChanged;
@@ -1177,9 +1289,13 @@ public class KioskModeManagerTests
     }
 
     [WinFormsTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void KioskModeManager_ApplicationExitRollbackHandlerThrows_RestoresOtherForms(bool throwOnClosing)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void KioskModeManager_ApplicationExitRollbackHandlerThrows_RestoresOtherForms(
+        bool throwOnClosing,
+        bool nullReference)
     {
         using Form owner = new();
         using Form first = new();
@@ -1190,7 +1306,11 @@ public class KioskModeManagerTests
         using KioskModeManager firstManager = new() { ContainerControl = first, FullScreen = true };
         using KioskModeManager secondManager = new() { ContainerControl = second, FullScreen = true };
         InvalidOperationException closingException = new("Closing failed.");
-        InvalidOperationException rollbackException = new("Rollback notification failed.");
+#pragma warning disable CA2201 // Simulate runtime exceptions raised by application callbacks during rollback.
+        Exception rollbackException = nullReference
+            ? new NullReferenceException("Rollback notification failed.")
+            : new InvalidOperationException("Rollback notification failed.");
+#pragma warning restore CA2201
         int restoredCount = 0;
         firstManager.FullScreenChanged += OnFullScreenChanged;
         secondManager.FullScreenChanged += OnFullScreenChanged;
@@ -1306,6 +1426,14 @@ public class KioskModeManagerTests
         using KioskModeManager manager = new() { ContainerControl = dialog };
         bool restoredBeforeClosing = false;
         bool resumedAfterCancellation = false;
+        bool reachedNextIteration = false;
+        using Timer timer = new() { Interval = 100 };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            reachedNextIteration = true;
+            dialog.DialogResult = DialogResult.OK;
+        };
         dialog.Shown += (_, _) =>
         {
             manager.FullScreen = true;
@@ -1315,14 +1443,99 @@ public class KioskModeManagerTests
             Message endSession = Message.Create(dialog.Handle, (int)PInvokeCore.WM_ENDSESSION, 0, 0);
             dialog.TestAccessor.Dynamic.WmClose(ref endSession);
             resumedAfterCancellation = manager.FullScreen;
-            manager.FullScreen = false;
-            dialog.DialogResult = DialogResult.OK;
+            timer.Start();
         };
 
         Assert.Equal(DialogResult.OK, dialog.ShowDialog());
 
         Assert.True(restoredBeforeClosing);
         Assert.True(resumedAfterCancellation);
+        Assert.True(reachedNextIteration);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KioskModeManager_StaleTargetCallback_DoesNotDetachReplacement(bool disposing)
+    {
+        using Form original = new();
+        using Form replacement = new();
+        using KioskModeManager manager = new();
+        if (disposing)
+        {
+            original.Disposed += MoveToReplacement;
+        }
+        else
+        {
+            original.FormClosed += MoveToReplacement;
+        }
+
+        void MoveToReplacement(object sender, EventArgs e)
+        {
+            manager.ContainerControl = replacement;
+            manager.FullScreen = true;
+        }
+
+        manager.ContainerControl = original;
+        if (disposing)
+        {
+            original.Dispose();
+        }
+        else
+        {
+            original.TestAccessor.Dynamic.OnFormClosed(new FormClosedEventArgs(CloseReason.UserClosing));
+        }
+
+        Assert.True(manager.FullScreen);
+        Assert.Same(replacement, (Form)manager.TestAccessor.Dynamic._targetForm);
+        Message key = Message.Create(replacement.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.F11, 0);
+        Application.FilterMessage(ref key);
+        Assert.False(manager.FullScreen);
+        key = Message.Create(replacement.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.F11, 0);
+        Application.FilterMessage(ref key);
+        Assert.True(manager.FullScreen);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_StaleClosingCallback_DoesNotChangeReplacementFullScreen()
+    {
+        using Form original = new();
+        using Form replacement = new();
+        using KioskModeManager manager = new();
+        original.FormClosingStarted += (_, _) =>
+        {
+            manager.ContainerControl = replacement;
+            manager.FullScreen = true;
+        };
+        original.FormClosing += (_, e) => e.Cancel = true;
+        manager.ContainerControl = original;
+        Message close = Message.Create(original.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        original.TestAccessor.Dynamic.WmClose(ref close);
+
+        Assert.True(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.None, replacement.FormBorderStyle);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_DisposalNotificationChangesTarget_PreservesReplacement()
+    {
+        using Form original = new();
+        using Form replacement = new();
+        using KioskModeManager manager = new() { ContainerControl = original, FullScreen = true };
+        manager.FullScreenChanged += (_, _) =>
+        {
+            if (!manager.FullScreen)
+            {
+                manager.ContainerControl = replacement;
+            }
+        };
+
+        original.Dispose();
+        Message key = Message.Create(replacement.Handle, (int)PInvokeCore.WM_KEYDOWN, (nint)Keys.F11, 0);
+        Application.FilterMessage(ref key);
+
+        Assert.True(manager.FullScreen);
     }
 
     [WinFormsFact]

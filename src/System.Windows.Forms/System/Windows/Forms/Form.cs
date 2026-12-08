@@ -119,6 +119,7 @@ public partial class Form : ContainerControl
     private static readonly int s_propOwner = PropertyStore.CreateKey();
     private static readonly int s_propOwnedForms = PropertyStore.CreateKey();
     private static readonly int s_propFormClosingScope = PropertyStore.CreateKey();
+    private static readonly int s_propDialogResultOnEndSession = PropertyStore.CreateKey();
     private static readonly int s_propMaximizedBounds = PropertyStore.CreateKey();
 
     private static readonly int s_propMinTrackSize = PropertyStore.CreateKey();
@@ -4156,8 +4157,9 @@ public partial class Form : ContainerControl
                     {
                         handler(form, EventArgs.Empty);
                     }
-                    catch (Exception ex) when (!ex.IsCriticalException())
+                    catch (Exception ex)
                     {
+                        // Application callbacks must not prevent the remaining forms from rolling back.
                         firstException ??= ex;
                     }
                 }
@@ -6857,6 +6859,7 @@ public partial class Form : ContainerControl
             Properties.RemoveValue(s_propFormClosingScope);
         }
 
+        DialogResult dialogResultBeforeClosing = _dialogResult;
         FormClosingEventArgs e = new(CloseReason, false);
 
         // Pass 1 (WM_CLOSE & WM_QUERYENDSESSION)... Closing
@@ -6942,6 +6945,12 @@ public partial class Form : ContainerControl
                 if (!e.Cancel)
                 {
                     Properties.AddValue(s_propFormClosingScope, closingScope);
+                    if (Modal)
+                    {
+                        // Keep the modal loop running until Windows confirms the end of the session.
+                        Properties.AddValue(s_propDialogResultOnEndSession, _dialogResult);
+                        _dialogResult = dialogResultBeforeClosing;
+                    }
                 }
             }
             else if (e.Cancel && (MdiParent is not null))
@@ -6958,6 +6967,21 @@ public partial class Form : ContainerControl
         else
         {
             e.Cancel = m.WParamInternal == 0;
+            if (Properties.TryGetValue(s_propDialogResultOnEndSession, out DialogResult closingDialogResult))
+            {
+                Properties.RemoveValue(s_propDialogResultOnEndSession);
+                if (Modal)
+                {
+                    if (e.Cancel)
+                    {
+                        CalledClosing = false;
+                    }
+                    else
+                    {
+                        _dialogResult = closingDialogResult;
+                    }
+                }
+            }
         }
 
         if (e.Cancel)

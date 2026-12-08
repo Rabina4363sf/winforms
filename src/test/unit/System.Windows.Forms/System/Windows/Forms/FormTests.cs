@@ -3035,6 +3035,72 @@ public partial class FormTests
     [WinFormsTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public void Form_ModalEndSession_PreservesDialogLifetime(bool sessionEnds)
+    {
+        using Form dialog = new();
+        using global::System.Windows.Forms.Timer timer = new() { Interval = 100 };
+        int ticks = 0;
+        int closingCount = 0;
+        int closedCount = 0;
+        dialog.FormClosing += (_, _) =>
+        {
+            closingCount++;
+            if (sessionEnds)
+            {
+                dialog.DialogResult = DialogResult.Yes;
+            }
+        };
+        dialog.FormClosed += (_, _) => closedCount++;
+        void QueryEndSession()
+        {
+            Message query = Message.Create(dialog.Handle, (int)PInvokeCore.WM_QUERYENDSESSION, 0, 0);
+            dialog.TestAccessor.Dynamic.WmClose(ref query);
+        }
+
+        void EndSession(bool ending)
+        {
+            Message endSession = Message.Create(dialog.Handle, (int)PInvokeCore.WM_ENDSESSION, ending ? 1 : 0, 0);
+            dialog.TestAccessor.Dynamic.WmClose(ref endSession);
+        }
+
+        timer.Tick += (_, _) =>
+        {
+            if (++ticks == 1)
+            {
+                EndSession(sessionEnds);
+            }
+            else if (ticks == 2)
+            {
+                QueryEndSession();
+            }
+            else if (ticks == 3)
+            {
+                EndSession(ending: false);
+            }
+            else
+            {
+                timer.Stop();
+                dialog.DialogResult = DialogResult.OK;
+            }
+        };
+        dialog.Shown += (_, _) =>
+        {
+            QueryEndSession();
+            timer.Start();
+        };
+
+        DialogResult result = dialog.ShowDialog();
+        timer.Stop();
+
+        Assert.Equal(sessionEnds ? DialogResult.Yes : DialogResult.OK, result);
+        Assert.Equal(sessionEnds ? 1 : 4, ticks);
+        Assert.Equal(sessionEnds ? 1 : 3, closingCount);
+        Assert.Equal(1, closedCount);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Form_QueryEndSession_WhileClosing_PreservesCancellation(bool cancelQuery)
     {
         using SubForm form = new();

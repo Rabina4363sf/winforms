@@ -15,6 +15,7 @@ Namespace Microsoft.VisualBasic.Logging
             Inherits TraceSource
 
             Private _listenerAttributes As StringDictionary
+            Private _hasBeenConfigured As Boolean
 
             ''' <summary>
             '''  TraceSource has other constructors, this is the only one we care about
@@ -33,15 +34,26 @@ Namespace Microsoft.VisualBasic.Logging
                 Get
                     ' This forces initialization of the attributes list
                     If _listenerAttributes Is Nothing Then
-                        _listenerAttributes = Attributes
+                        AddHandler System.Diagnostics.TraceSource.Initializing, AddressOf OnTraceSourceInitializing
+                        Try
+                            _listenerAttributes = Attributes
+                        Finally
+                            RemoveHandler System.Diagnostics.TraceSource.Initializing, AddressOf OnTraceSourceInitializing
+                        End Try
                     End If
 
-                    ' TODO: This is a temporary fix, which will break configuring logging via
-                    ' file for the time being. See: https://github.com/dotnet/winforms/pull/7590
-                    ' REVIEWERS: Is this still true and should it be fixed?
-                    Return False
+                    Return _hasBeenConfigured
                 End Get
             End Property
+
+            ''' <summary>
+            '''  Records whether a registered configuration handler initialized this trace source.
+            ''' </summary>
+            Private Sub OnTraceSourceInitializing(sender As Object, e As InitializingTraceSourceEventArgs)
+                If e.TraceSource Is Me Then
+                    _hasBeenConfigured = e.WasInitialized
+                End If
+            End Sub
 
         End Class
     End Class

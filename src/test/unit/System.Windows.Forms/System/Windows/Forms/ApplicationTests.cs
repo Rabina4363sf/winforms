@@ -6,6 +6,7 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Windows.Forms.VisualStyles;
 using Microsoft.DotNet.RemoteExecutor;
 using Microsoft.Win32;
@@ -720,6 +721,370 @@ public partial class ApplicationTests
             }
         }, childFormCountParam.ToString(), removedFormCountParam.ToString(), addFormCountParam.ToString(), cancelParam.ToString()).Dispose();
     }
+
+    [Fact]
+    public void Application_Exit_ConcurrentFormClose_DoesNotIndexRemovedForm()
+    {
+        RemoteExecutor.Invoke(() =>
+        {
+            TimeSpan timeout = TimeSpan.FromSeconds(10);
+            using Form form = new();
+            form.Show();
+            Exception exitException = null;
+            CancelEventArgs exitArgs = new();
+            Thread exit = new(() =>
+            {
+                try
+                {
+                    Application.Exit(exitArgs);
+                }
+                catch (Exception exception)
+                {
+                    exitException = exception;
+                }
+            })
+            {
+                IsBackground = true
+            };
+            try
+            {
+                lock (FormCollection.CollectionSyncRoot)
+                {
+                    exit.Start();
+                    Assert.True(SpinWait.SpinUntil(
+                        () => (exit.ThreadState & global::System.Threading.ThreadState.WaitSleepJoin) != 0,
+                        timeout));
+                    form.Close();
+                }
+
+                Assert.True(exit.Join(timeout), "Application.Exit did not finish after the form closed.");
+                Assert.Null(exitException);
+                Assert.False(exitArgs.Cancel);
+                Assert.Empty(Application.OpenForms);
+            }
+            finally
+            {
+                exit.Join(TimeSpan.FromSeconds(1));
+            }
+        }, new RemoteInvokeOptions { TimeOut = 60_000 }).Dispose();
+    }
+
+#if NET11_0_OR_GREATER
+    [Fact]
+    public void Application_Exit_CrossThreadKiosk_CancelledExitRestoresUsableFullScreen()
+    {
+        RemoteExecutor.Invoke(
+            () => RunCrossThreadKioskExit(cancel: true, reenterExit: false),
+            new RemoteInvokeOptions { TimeOut = 60_000 }).Dispose();
+    }
+
+    [Fact]
+    public void Application_Exit_CrossThreadKiosk_SuccessfulExitCleansUp()
+    {
+        RemoteExecutor.Invoke(
+            () => RunCrossThreadKioskExit(cancel: false, reenterExit: false),
+            new RemoteInvokeOptions { TimeOut = 60_000 }).Dispose();
+    }
+
+    [Fact]
+    public void Application_Exit_CrossThreadKiosk_RestorationStyleChangedCanExitOnOwningThread()
+    {
+        RemoteExecutor.Invoke(
+            () => RunCrossThreadKioskExit(cancel: false, reenterExit: true),
+            new RemoteInvokeOptions { TimeOut = 60_000 }).Dispose();
+    }
+
+    [Fact]
+    public void Application_Exit_CrossThreadKiosk_DuringHandleRecreationRestoresOnOwningThread()
+    {
+        RemoteExecutor.Invoke(
+            () => RunCrossThreadKioskExit(cancel: true, reenterExit: false, recreateHandle: true),
+            new RemoteInvokeOptions { TimeOut = 60_000 }).Dispose();
+    }
+
+    private static void RunCrossThreadKioskExit(bool cancel, bool reenterExit, bool recreateHandle = false)
+    {
+        TimeSpan timeout = TimeSpan.FromSeconds(10);
+        const int autoHideDelay = 60_000;
+        ManualResetEventSlim ready = new(initialState: false);
+        ManualResetEventSlim verified = new(initialState: false);
+        ManualResetEventSlim exitFinished = new(initialState: false);
+        ManualResetEventSlim recreationFinished = new(initialState: false);
+        Form form = null;
+        KioskModeManager manager = null;
+        Timer timer = null;
+        Exception ownerException = null;
+        Exception callerException = null;
+        int ownerThreadId = 0;
+        int callerThreadId = 0;
+        int closingCount = 0;
+        int restorationThreadId = 0;
+        bool reentrantExitReturned = false;
+        Rectangle originalBounds = default;
+
+        Control.CheckForIllegalCrossThreadCalls = true;
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException, threadScope: false);
+
+        Thread owner = new(() =>
+        {
+            try
+            {
+                ownerThreadId = Environment.CurrentManagedThreadId;
+                using Form ownedForm = recreateHandle ? new HandleRecreationForm() : new Form();
+                ownedForm.StartPosition = FormStartPosition.Manual;
+                ownedForm.Bounds = new Rectangle(100, 100, 320, 240);
+                using KioskModeManager ownedManager = new()
+                {
+                    ContainerControl = ownedForm,
+                    MousePointerAutoHideDelay = autoHideDelay,
+                    TopMostInFullScreen = true
+                };
+                form = ownedForm;
+                manager = ownedManager;
+
+                ownedForm.FormClosing += (sender, e) =>
+                {
+                    if (e.CloseReason != CloseReason.ApplicationExitCall)
+                    {
+                        return;
+                    }
+
+                    // Application.Exit has always raised public FormClosing on its calling thread.
+                    Assert.Equal(callerThreadId, Environment.CurrentManagedThreadId);
+                    Assert.False(ownedManager.FullScreen);
+                    Assert.Equal(FormBorderStyle.Sizable, ownedForm.FormBorderStyle);
+                    Assert.False(timer.Enabled);
+                    closingCount++;
+                    e.Cancel = cancel;
+                };
+                ownedForm.Shown += (sender, e) => ownedForm.BeginInvoke((Action)(() =>
+                {
+                    originalBounds = ownedForm.Bounds;
+                    ownedManager.FullScreen = true;
+                    timer = ownedManager.TestAccessor.Dynamic._mousePointerAutoHideTimer;
+                    Assert.True(timer.Enabled);
+                    Assert.Equal(FormBorderStyle.None, ownedForm.FormBorderStyle);
+                    ownedForm.StyleChanged += (sender, e) =>
+                    {
+                        if (restorationThreadId != 0 || ownedForm.FormBorderStyle != FormBorderStyle.Sizable)
+                        {
+                            return;
+                        }
+
+                        restorationThreadId = Environment.CurrentManagedThreadId;
+                        Assert.Equal(ownerThreadId, restorationThreadId);
+                        if (reenterExit)
+                        {
+                            Application.Exit();
+                            reentrantExitReturned = true;
+                        }
+                    };
+                    if (ownedForm is HandleRecreationForm recreatingForm)
+                    {
+                        recreatingForm.BeforeRecreate = () =>
+                        {
+                            Assert.False(ownedForm.IsHandleCreated);
+                            Assert.Contains(ownedForm, Application.OpenForms.Cast<Form>());
+                            ready.Set();
+                            long deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+                            while (!exitFinished.Wait(1) && Environment.TickCount64 < deadline)
+                            {
+                                Application.DoEvents();
+                            }
+
+                            Assert.True(exitFinished.IsSet, "Application.Exit did not finish during handle recreation.");
+                        };
+                        recreatingForm.RecreateWindowHandle();
+                        recreatingForm.BeforeRecreate = null;
+                        recreationFinished.Set();
+                    }
+                    else
+                    {
+                        ready.Set();
+                    }
+                }));
+
+                Application.Run(ownedForm);
+                Assert.True(ownedForm.IsDisposed);
+                Assert.False(ownedManager.FullScreen);
+                Assert.False(timer.Enabled);
+                Assert.Null(ownedManager.TestAccessor.Dynamic._targetForm);
+                Assert.Null(ownedManager.TestAccessor.Dynamic._messageFilter);
+            }
+            catch (Exception exception)
+            {
+                ownerException = exception;
+            }
+            finally
+            {
+                ready.Set();
+                recreationFinished.Set();
+            }
+        })
+        {
+            IsBackground = true
+        };
+        owner.SetApartmentState(ApartmentState.STA);
+
+        Thread caller = new(() =>
+        {
+            try
+            {
+                callerThreadId = Environment.CurrentManagedThreadId;
+                Assert.True(ready.Wait(timeout), "The kiosk message loop did not start.");
+                if (ownerException is not null)
+                {
+                    ExceptionDispatchInfo.Throw(ownerException);
+                }
+
+                CancelEventArgs exitArgs = new();
+                Application.Exit(exitArgs);
+
+                Assert.Equal(cancel, exitArgs.Cancel);
+                Assert.Equal(1, closingCount);
+                Assert.Equal(ownerThreadId, restorationThreadId);
+                Assert.Equal(reenterExit, reentrantExitReturned);
+                if (recreateHandle)
+                {
+                    exitFinished.Set();
+                    Assert.True(recreationFinished.Wait(timeout), "The kiosk handle was not recreated.");
+                }
+
+                if (cancel)
+                {
+                    form.BeginInvoke((Action)(() =>
+                    {
+                        try
+                        {
+                            Assert.True(Application.MessageLoop);
+                            Assert.False(form.IsDisposed);
+                            Assert.Contains(form, Application.OpenForms.Cast<Form>());
+                            Assert.True(manager.FullScreen);
+                            Assert.Equal(FormBorderStyle.None, form.FormBorderStyle);
+                            Assert.True(form.TopMost);
+                            Assert.True(timer.Enabled);
+                            Assert.Equal(autoHideDelay, timer.Interval);
+
+                            manager.FullScreen = false;
+                            Assert.Equal(FormBorderStyle.Sizable, form.FormBorderStyle);
+                            Assert.Equal(originalBounds, form.Bounds);
+                            Assert.False(form.TopMost);
+                            Assert.False(timer.Enabled);
+
+                            manager.FullScreen = true;
+                            Assert.True(manager.FullScreen);
+                            Assert.Equal(FormBorderStyle.None, form.FormBorderStyle);
+                            Assert.True(timer.Enabled);
+                            manager.MousePointerAutoHideDelay = 0;
+                            Assert.False(timer.Enabled);
+                            manager.MousePointerAutoHideDelay = autoHideDelay;
+                            Assert.True(timer.Enabled);
+                        }
+                        catch (Exception exception)
+                        {
+                            ownerException = exception;
+                        }
+                        finally
+                        {
+                            verified.Set();
+                        }
+                    }));
+                    Assert.True(verified.Wait(timeout), "The cancelled kiosk message loop stopped responding.");
+                }
+            }
+            catch (Exception exception)
+            {
+                callerException = exception;
+            }
+            finally
+            {
+                exitFinished.Set();
+            }
+        })
+        {
+            IsBackground = true
+        };
+        caller.SetApartmentState(ApartmentState.STA);
+
+        owner.Start();
+        caller.Start();
+        try
+        {
+            Assert.True(caller.Join(TimeSpan.FromSeconds(30)), "Application.Exit deadlocked while restoring the kiosk form.");
+            if (recreateHandle)
+            {
+                Assert.True(recreationFinished.Wait(timeout), "The kiosk handle was not recreated.");
+            }
+
+            if (callerException is not null)
+            {
+                ExceptionDispatchInfo.Throw(callerException);
+            }
+
+            if (cancel)
+            {
+                RequestOwnerCleanup();
+            }
+
+            Assert.True(owner.Join(timeout), "The kiosk message loop did not exit.");
+            if (ownerException is not null)
+            {
+                ExceptionDispatchInfo.Throw(ownerException);
+            }
+
+            Assert.Empty(Application.OpenForms);
+        }
+        finally
+        {
+            RequestOwnerCleanup();
+            bool callerStopped = caller.Join(TimeSpan.FromSeconds(1));
+            bool ownerStopped = owner.Join(TimeSpan.FromSeconds(1));
+            if (callerStopped && ownerStopped)
+            {
+                ready.Dispose();
+                verified.Dispose();
+                exitFinished.Dispose();
+                recreationFinished.Dispose();
+            }
+        }
+
+        void RequestOwnerCleanup()
+        {
+            if (owner.IsAlive && form is { IsHandleCreated: true, IsDisposed: false })
+            {
+                try
+                {
+                    form.BeginInvoke((Action)form.Close);
+                }
+                catch (InvalidOperationException)
+                {
+                    // The loop may have disposed the form between the check and BeginInvoke.
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    ///  Exposes the handle-free phase of recreation for cross-thread exit tests.
+    /// </summary>
+    private sealed class HandleRecreationForm : Form
+    {
+        internal Action BeforeRecreate { get; set; }
+
+        internal void RecreateWindowHandle() => RecreateHandle();
+
+        /// <inheritdoc/>
+        protected override void CreateHandle()
+        {
+            if (RecreatingHandle)
+            {
+                BeforeRecreate?.Invoke();
+            }
+
+            base.CreateHandle();
+        }
+    }
+#endif
 
     private static void AreFontEqual(Font expected, Font actual)
     {

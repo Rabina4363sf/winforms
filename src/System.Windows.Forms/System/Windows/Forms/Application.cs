@@ -1160,79 +1160,105 @@ public sealed partial class Application
         {
             if (s_exiting)
             {
-                // Recursive call to Exit
+                // Another exit is already in progress, including a reentrant call.
                 e?.Cancel = false;
 
                 return;
             }
 
             s_exiting = true;
-            Form.FormClosingScope closingScope = new();
+        }
 
-            try
+        // Closing callbacks may marshal to another UI thread, which must be able to enter this gate.
+        Form.FormClosingScope closingScope = new();
+        try
+        {
+            // Raise the FormClosing and FormClosed events for each open form
+            if (s_forms?.Count > 0)
             {
-                // Raise the FormClosing and FormClosed events for each open form
-                if (s_forms?.Count > 0)
+                HashSet<Form> processedForms;
+                int version;
+                int index;
+                lock (FormCollection.CollectionSyncRoot)
                 {
-                    HashSet<Form> processedForms = new(s_forms.Count);
-                    int version = s_forms.AddVersion;
-                    // We need to iterate in backward order to not violate MDI closing events rules
-                    for (int i = s_forms.Count - 1; i > -1; i--)
+                    processedForms = new(s_forms.Count);
+                    version = s_forms.AddVersion;
+                    index = s_forms.Count;
+                }
+
+                // We need to iterate in backward order to not violate MDI closing events rules
+                while (true)
+                {
+                    Form? form;
+                    lock (FormCollection.CollectionSyncRoot)
                     {
-                        Form? form = s_forms[i];
-                        if (form is null || processedForms.Contains(form))
-                        {
-                            continue;
-                        }
-
-                        processedForms.Add(form);
-                        // Here user can remove existing forms or add new
-                        if (form.RaiseFormClosingOnAppExit(closingScope))
-                        {
-                            // A form refused to close
-                            e?.Cancel = true;
-
-                            processedForms.Clear();
-                            return;
-                        }
-
-                        if (version != s_forms.AddVersion) // A new form was added, we need to iterate again
+                        if (version != s_forms.AddVersion)
                         {
                             version = s_forms.AddVersion;
-                            i = s_forms.Count;
+                            index = s_forms.Count;
                         }
-                        else
+
+                        index = Math.Min(index, s_forms.Count) - 1;
+                        if (index < 0)
                         {
-                            i = Math.Min(i, s_forms.Count); // Form can be removed from the collection, we need to check it
+                            break;
                         }
+
+                        form = s_forms[index];
                     }
 
-                    closingScope.Complete();
-                    while (s_forms.Count > 0)
+                    if (form is null || processedForms.Contains(form))
                     {
-                        // We need to iterate in backward order to not violate MDI closing events rules
-                        Form? form = s_forms[^1];
-                        if (form is not null)
-                        {
-                            // OnFormClosed removes the form from the FormCollection
-                            form.RaiseFormClosedOnAppExit();
-                        }
-                        else
-                        {
-                            s_forms.RemoveAt(s_forms.Count - 1);
-                        }
+                        continue;
+                    }
+
+                    processedForms.Add(form);
+                    // Here user can remove existing forms or add new
+                    if (form.RaiseFormClosingOnAppExit(closingScope))
+                    {
+                        // A form refused to close
+                        e?.Cancel = true;
+
+                        processedForms.Clear();
+                        return;
                     }
                 }
 
-                ThreadContext.ExitApplication();
-                e?.Cancel = false;
+                closingScope.Complete();
+                while (true)
+                {
+                    Form? form;
+                    lock (FormCollection.CollectionSyncRoot)
+                    {
+                        if (s_forms.Count == 0)
+                        {
+                            break;
+                        }
+
+                        form = s_forms[^1];
+                        if (form is null)
+                        {
+                            s_forms.RemoveAt(s_forms.Count - 1);
+                            continue;
+                        }
+                    }
+
+                    // OnFormClosed removes the form from the FormCollection.
+                    form.RaiseFormClosedOnAppExit();
+                }
             }
-            catch
-            {
-                closingScope.Cancel(suppressExceptions: true);
-                throw;
-            }
-            finally
+
+            ThreadContext.ExitApplication();
+            e?.Cancel = false;
+        }
+        catch
+        {
+            closingScope.Cancel(suppressExceptions: true);
+            throw;
+        }
+        finally
+        {
+            lock (s_internalSyncObject)
             {
                 s_exiting = false;
             }

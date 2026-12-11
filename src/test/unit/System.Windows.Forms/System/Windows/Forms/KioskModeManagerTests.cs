@@ -317,6 +317,40 @@ public class KioskModeManagerTests
     }
 
     [WinFormsFact]
+    public void KioskModeManager_FullScreen_TransitionsSuspendPainting()
+    {
+        using Form form = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(10, 20, 300, 200)
+        };
+        int styleChanges = 0;
+        int sizeChanges = 0;
+        form.Show();
+        form.StyleChanged += (_, _) =>
+        {
+            styleChanges++;
+            Assert.True(form.TestAccessor.Dynamic.SuspendPaintingCount > 0);
+        };
+        form.SizeChanged += (_, _) =>
+        {
+            sizeChanges++;
+            Assert.True(form.TestAccessor.Dynamic.SuspendPaintingCount > 0);
+        };
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = form,
+            FullScreen = true
+        };
+
+        manager.FullScreen = false;
+
+        Assert.True(styleChanges >= 2);
+        Assert.True(sizeChanges >= 2);
+        Assert.Equal(0, form.TestAccessor.Dynamic.SuspendPaintingCount);
+    }
+
+    [WinFormsFact]
     public void KioskModeManager_FullScreen_MinimizedForm_UsesRestoreMonitor()
     {
         using Form form = new()
@@ -361,6 +395,34 @@ public class KioskModeManagerTests
 
         manager.TestAccessor.Dynamic.RefreshFullScreenBounds();
 
+        Assert.Equal(screenBounds, form.Bounds);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_FullScreen_DpiChanged_ReappliesScreenBounds()
+    {
+        using Form form = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(10, 20, 300, 200)
+        };
+        form.Show();
+        Rectangle screenBounds = Screen.FromRectangle(form.Bounds).Bounds;
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = form,
+            FullScreen = true
+        };
+        form.DpiChanged += (_, _) => form.Bounds = new Rectangle(100, 100, 500, 400);
+        RECT suggestedRect = new(100, 100, 500, 400);
+        WPARAM dpi = WPARAM.MAKEWPARAM(144, 144);
+
+        PInvokeCore.SendMessage(form, PInvokeCore.WM_DPICHANGED, dpi, ref suggestedRect);
+        Application.DoEvents();
+
+        Assert.True(manager.FullScreen);
+        Assert.Equal(FormWindowState.Normal, form.WindowState);
+        Assert.Equal(FormBorderStyle.None, form.FormBorderStyle);
         Assert.Equal(screenBounds, form.Bounds);
     }
 
@@ -812,6 +874,183 @@ public class KioskModeManagerTests
         Assert.Equal(FormWindowState.Normal, form.WindowState);
         Assert.Equal(new Rectangle(10, 20, 300, 200), form.Bounds);
         Assert.False(form.TopMost);
+    }
+
+    [WinFormsTheory]
+    [InlineData(FormWindowState.Normal, false)]
+    [InlineData(FormWindowState.Normal, true)]
+    [InlineData(FormWindowState.Maximized, true)]
+    public void KioskModeManager_UserControlDisposed_RestoresSurvivingHost(FormWindowState windowState, bool fullScreen)
+    {
+        using Form form = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(70, 80, 650, 430)
+        };
+        using UserControl control = new();
+        form.Controls.Add(control);
+        form.Show();
+        form.WindowState = windowState;
+        Rectangle originalBounds = form.Bounds;
+        Rectangle originalRestoreBounds = form.RestoreBounds;
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = control,
+            TopMostInFullScreen = true,
+            FullScreen = fullScreen
+        };
+
+        control.Dispose();
+
+        Assert.False(form.IsDisposed);
+        Assert.Equal(FormBorderStyle.Sizable, form.FormBorderStyle);
+        Assert.Equal(windowState, form.WindowState);
+        Assert.Equal(originalBounds, form.Bounds);
+        Assert.Equal(originalRestoreBounds, form.RestoreBounds);
+        Assert.False(form.TopMost);
+        Assert.False(manager.FullScreen);
+        Assert.Null(manager.TestAccessor.Dynamic._targetForm);
+        Assert.Null(manager.TestAccessor.Dynamic._messageFilter);
+        Assert.Empty((List<Control>)manager.TestAccessor.Dynamic._parentChain);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KioskModeManager_UserControlDisposedDuringTargetReplacement_PreservesReplacement(bool replacementFullScreen)
+    {
+        using Form original = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(70, 80, 650, 430)
+        };
+        using Form replacement = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(220, 180, 370, 260)
+        };
+        using UserControl control = new();
+        original.Controls.Add(control);
+        original.Show();
+        replacement.Show();
+        Rectangle originalBounds = original.Bounds;
+        Rectangle replacementBounds = replacement.Bounds;
+        using KioskModeManager manager = new() { ContainerControl = control, FullScreen = true };
+        bool replaced = false;
+        original.StyleChanged += (_, _) =>
+        {
+            if (!replaced && original.FormBorderStyle != FormBorderStyle.None)
+            {
+                replaced = true;
+                manager.ContainerControl = replacement;
+                manager.FullScreen = replacementFullScreen;
+            }
+        };
+
+        control.Dispose();
+
+        Assert.True(replaced);
+        Assert.Equal(originalBounds, original.Bounds);
+        Assert.Equal(FormBorderStyle.Sizable, original.FormBorderStyle);
+        Assert.Same(replacement, manager.ContainerControl);
+        Assert.Same(replacement, manager.TestAccessor.Dynamic._targetForm);
+        Assert.NotNull(manager.TestAccessor.Dynamic._messageFilter);
+        Assert.Equal(replacementFullScreen, manager.FullScreen);
+        if (replacementFullScreen)
+        {
+            Assert.Equal(FormBorderStyle.None, replacement.FormBorderStyle);
+            manager.FullScreen = false;
+        }
+
+        Assert.Equal(FormBorderStyle.Sizable, replacement.FormBorderStyle);
+        Assert.Equal(replacementBounds, replacement.Bounds);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_UserControlDisposalStyleThrows_CanRetryRestoration()
+    {
+        using Form form = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(70, 80, 650, 430)
+        };
+        using UserControl control = new();
+        form.Controls.Add(control);
+        form.Show();
+        Rectangle originalBounds = form.Bounds;
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = control,
+            TopMostInFullScreen = true,
+            FullScreen = true
+        };
+        InvalidOperationException expected = new("The border restoration failed.");
+        void OnStyleChanged(object sender, EventArgs e) => throw expected;
+        form.StyleChanged += OnStyleChanged;
+
+        Exception exception = Record.Exception(control.Dispose);
+        form.StyleChanged -= OnStyleChanged;
+
+        Assert.Same(expected, exception);
+        Assert.Same(form, manager.TestAccessor.Dynamic._targetForm);
+        manager.FullScreen = false;
+        Assert.False(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.Sizable, form.FormBorderStyle);
+        Assert.Equal(originalBounds, form.Bounds);
+        Assert.False(form.TopMost);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_UserControlDisposalNotificationThrows_DetachesMonitoring()
+    {
+        using Form form = new();
+        using UserControl control = new();
+        form.Controls.Add(control);
+        form.Show();
+        using KioskModeManager manager = new() { ContainerControl = control, FullScreen = true };
+        InvalidOperationException expected = new("The fullscreen notification failed.");
+        manager.FullScreenChanged += (_, _) => throw expected;
+
+        Exception exception = Record.Exception(control.Dispose);
+
+        Assert.Same(expected, exception);
+        Assert.False(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.Sizable, form.FormBorderStyle);
+        Assert.Null(manager.TestAccessor.Dynamic._targetForm);
+        Assert.Null(manager.TestAccessor.Dynamic._messageFilter);
+        Assert.Empty((List<Control>)manager.TestAccessor.Dynamic._parentChain);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_UserControlDisposedDuringHostDisposal_DoesNotRestoreHost()
+    {
+        using Form form = new();
+        using UserControl control = new();
+        form.Controls.Add(control);
+        form.Show();
+        using KioskModeManager manager = new() { ContainerControl = control, FullScreen = true };
+        bool disposingControl = false;
+        bool disposedDuringHandleDestruction = false;
+        int styleChanges = 0;
+        form.StyleChanged += (_, _) => styleChanges += disposingControl ? 1 : 0;
+        form.HandleDestroyed += (_, _) =>
+        {
+            if (form.Disposing)
+            {
+                disposingControl = true;
+                control.Dispose();
+                disposingControl = false;
+                disposedDuringHandleDestruction = true;
+            }
+        };
+
+        form.Dispose();
+
+        Assert.True(disposedDuringHandleDestruction);
+        Assert.Equal(0, styleChanges);
+        Assert.False(manager.FullScreen);
+        Assert.Null(manager.TestAccessor.Dynamic._targetForm);
+        Assert.Null(manager.TestAccessor.Dynamic._messageFilter);
     }
 
     [WinFormsTheory]
@@ -1603,6 +1842,240 @@ public class KioskModeManagerTests
         Assert.Same(notificationException, exception);
         Assert.Null(manager.TestAccessor.Dynamic._messageFilter);
         Assert.Null(manager.TestAccessor.Dynamic._targetForm);
+    }
+
+    [WinFormsFact]
+    public void KioskModeManager_ClosePreparationTargetCleared_DoesNotThrow()
+    {
+        using Form original = new() { Bounds = new Rectangle(70, 80, 650, 430) };
+        original.Show();
+        Rectangle originalBounds = original.Bounds;
+        using KioskModeManager manager = new() { ContainerControl = original, FullScreen = true };
+        bool changed = false;
+        original.StyleChanged += (_, _) =>
+        {
+            if (!changed && original.FormBorderStyle != FormBorderStyle.None)
+            {
+                changed = true;
+                manager.ContainerControl = null;
+            }
+        };
+        original.FormClosing += (_, e) => e.Cancel = true;
+        Message close = Message.Create(original.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        Exception exception = Record.Exception(() => original.TestAccessor.Dynamic.WmClose(ref close));
+
+        Assert.Null(exception);
+        Assert.True(changed);
+        Assert.Null(manager.ContainerControl);
+        Assert.False(manager.FullScreen);
+        Assert.Equal(originalBounds, original.Bounds);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void KioskModeManager_ClosePreparationTargetReplaced_PreservesReplacement(bool replacementFullScreen)
+    {
+        using Form original = new() { Bounds = new Rectangle(70, 80, 650, 430) };
+        using Form replacement = new()
+        {
+            Bounds = new Rectangle(220, 180, 370, 260),
+            FormBorderStyle = FormBorderStyle.FixedSingle,
+            TopMost = true
+        };
+        original.Show();
+        replacement.Show();
+        Rectangle originalBounds = original.Bounds;
+        Rectangle replacementBounds = replacement.Bounds;
+        using KioskModeManager manager = new() { ContainerControl = original, FullScreen = true };
+        bool changed = false;
+        original.StyleChanged += (_, _) =>
+        {
+            if (!changed && original.FormBorderStyle != FormBorderStyle.None)
+            {
+                changed = true;
+                manager.ContainerControl = replacement;
+                manager.FullScreen = replacementFullScreen;
+            }
+        };
+        original.FormClosing += (_, e) => e.Cancel = true;
+        Message close = Message.Create(original.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        original.TestAccessor.Dynamic.WmClose(ref close);
+
+        Assert.True(changed);
+        Assert.Equal(originalBounds, original.Bounds);
+        Assert.Same(replacement, manager.ContainerControl);
+        Assert.Equal(replacementFullScreen, manager.FullScreen);
+        Assert.Equal(
+            replacementFullScreen ? FormBorderStyle.None : FormBorderStyle.FixedSingle,
+            replacement.FormBorderStyle);
+        if (replacementFullScreen)
+        {
+            Assert.Equal(Screen.FromControl(replacement).Bounds, replacement.Bounds);
+            manager.FullScreen = false;
+        }
+
+        Assert.True(replacement.TopMost);
+        Assert.Equal(replacementBounds, replacement.Bounds);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void KioskModeManager_NestedCloseAborted_PreservesOuterClosingGeometry(bool cancelOuter, bool throwInner)
+    {
+        using Form form = new() { Bounds = new Rectangle(90, 100, 640, 410) };
+        form.Show();
+        Rectangle normalBounds = form.Bounds;
+        using KioskModeManager manager = new() { ContainerControl = form, FullScreen = true };
+        bool inner = false;
+        int closingCount = 0;
+        Rectangle savedBounds = Rectangle.Empty;
+        bool fullScreenInOuterHandler = true;
+        InvalidOperationException expected = new("The nested close failed.");
+        Exception innerException = null;
+        form.FormClosing += (_, e) =>
+        {
+            closingCount++;
+            if (inner)
+            {
+                if (throwInner)
+                {
+                    throw expected;
+                }
+
+                e.Cancel = true;
+                return;
+            }
+
+            inner = true;
+            try
+            {
+                Message nestedClose = Message.Create(form.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+                innerException = Record.Exception(() => form.TestAccessor.Dynamic.WmClose(ref nestedClose));
+            }
+            finally
+            {
+                inner = false;
+            }
+        };
+        form.FormClosing += (_, e) =>
+        {
+            if (!inner)
+            {
+                savedBounds = form.Bounds;
+                fullScreenInOuterHandler = manager.FullScreen;
+                e.Cancel = cancelOuter;
+            }
+        };
+        Message close = Message.Create(form.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        form.TestAccessor.Dynamic.WmClose(ref close);
+
+        Assert.Same(throwInner ? expected : null, innerException);
+        Assert.Equal(2, closingCount);
+        Assert.False(fullScreenInOuterHandler);
+        Assert.Equal(normalBounds, savedBounds);
+        Assert.Equal(cancelOuter, manager.FullScreen);
+        Assert.Equal(!cancelOuter, form.IsDisposed);
+    }
+
+    [WinFormsTheory]
+    [InlineData(FormWindowState.Normal, false)]
+    [InlineData(FormWindowState.Maximized, false)]
+    [InlineData(FormWindowState.Normal, true)]
+    [InlineData(FormWindowState.Maximized, true)]
+    public void KioskModeManager_ClosePreparationStyleThrows_RepairsPartialState(FormWindowState windowState, bool throwOnRollback)
+    {
+        using Form form = new()
+        {
+            StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(120, 110, 620, 420),
+            WindowState = windowState
+        };
+        form.Show();
+        Rectangle originalBounds = form.Bounds;
+        Rectangle originalRestoreBounds = form.RestoreBounds;
+        using KioskModeManager manager = new()
+        {
+            ContainerControl = form,
+            MousePointerAutoHideDelay = 10000,
+            TopMostInFullScreen = true,
+            FullScreen = true
+        };
+        Rectangle fullscreenBounds = form.Bounds;
+        InvalidOperationException expected = new("Restoring the border failed.");
+        bool thrown = false;
+        void OnStyleChanged(object sender, EventArgs e)
+        {
+            if (throwOnRollback || (!thrown && form.FormBorderStyle != FormBorderStyle.None))
+            {
+                thrown = true;
+                throw expected;
+            }
+        }
+
+        form.StyleChanged += OnStyleChanged;
+        Message close = Message.Create(form.Handle, (int)PInvokeCore.WM_CLOSE, 0, 0);
+
+        Exception exception = Record.Exception(() => form.TestAccessor.Dynamic.WmClose(ref close));
+        form.StyleChanged -= OnStyleChanged;
+
+        Assert.Same(expected, exception);
+        Assert.True(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.None, form.FormBorderStyle);
+        Assert.Equal(fullscreenBounds, form.Bounds);
+        Assert.True(form.TopMost);
+        Timer timer = manager.TestAccessor.Dynamic._mousePointerAutoHideTimer;
+        Assert.True(timer.Enabled);
+        manager.FullScreen = false;
+        Assert.Equal(windowState, form.WindowState);
+        Assert.Equal(originalBounds, form.Bounds);
+        Assert.Equal(originalRestoreBounds, form.RestoreBounds);
+        Assert.False(form.TopMost);
+    }
+
+    [WinFormsTheory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task KioskModeManager_ClosedUserControlRehosted_StillHandlesInput(bool moveAfterManager, bool fullScreen)
+    {
+        using Form original = new();
+        using Form replacement = new();
+        using UserControl control = new() { Dock = DockStyle.Fill };
+        original.Controls.Add(control);
+        void Rehost(object sender, FormClosedEventArgs e) => replacement.Controls.Add(control);
+        if (!moveAfterManager)
+        {
+            original.FormClosed += Rehost;
+        }
+
+        original.Show();
+        replacement.Show();
+        using KioskModeManager manager = new() { ContainerControl = control, FullScreen = fullScreen };
+        if (moveAfterManager)
+        {
+            original.FormClosed += Rehost;
+        }
+
+        original.Close();
+
+        Assert.False(control.IsDisposed);
+        Assert.Same(replacement, control.FindForm());
+        Assert.True(PInvokeCore.PostMessage(control, PInvokeCore.WM_KEYDOWN, (nuint)Keys.F11));
+        for (int attempt = 0; attempt < 100 && !manager.FullScreen; attempt++)
+        {
+            await Task.Delay(20, TestContext.Current.CancellationToken);
+        }
+
+        Assert.True(manager.FullScreen);
+        Assert.Equal(FormBorderStyle.None, replacement.FormBorderStyle);
     }
 
     [WinFormsFact]

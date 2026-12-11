@@ -73,7 +73,9 @@ public class KioskModeManager : Component, ISupportInitialize
     private bool _initializing;
     private bool _isCursorHidden;
     private bool _restoreFullScreenOnCancelledClose;
+    private int _closePreparationDepth;
     private readonly List<Control> _parentChain = [];
+    private Control? _marshallingControl;
     private KioskModeMessageFilter? _messageFilter;
     private KioskModeFormObserver? _formObserver;
     private Timer? _mousePointerAutoHideTimer;
@@ -467,9 +469,9 @@ public class KioskModeManager : Component, ISupportInitialize
 ///   <see cref="ToggleFullScreen"/> again to restore the saved state.
     ///  </para>
     /// </remarks>
-    private bool EnterFullScreen()
+    private bool EnterFullScreen(bool preserveSavedState = false)
     {
-        if (_isFullScreen || _initializing || DesignMode)
+        if ((_isFullScreen && !preserveSavedState) || _initializing || DesignMode)
         {
             return _isFullScreen;
         }
@@ -480,16 +482,19 @@ public class KioskModeManager : Component, ISupportInitialize
             return false;
         }
 
-        _savedBorderStyle = targetForm.FormBorderStyle;
-        _savedWindowState = targetForm.WindowState;
-        _savedBounds = targetForm.WindowState == FormWindowState.Normal
-            ? targetForm.Bounds
-            : targetForm.RestoreBounds;
-        _savedTopMost = targetForm.TopMost;
+        if (!preserveSavedState)
+        {
+            _savedBorderStyle = targetForm.FormBorderStyle;
+            _savedWindowState = targetForm.WindowState;
+            _savedBounds = targetForm.WindowState == FormWindowState.Normal
+                ? targetForm.Bounds
+                : targetForm.RestoreBounds;
+            _savedTopMost = targetForm.TopMost;
+        }
 
-        ApplyFullScreen(targetForm);
         try
         {
+            ApplyFullScreen(targetForm);
             SetFullScreenState(true);
         }
         finally
@@ -512,16 +517,47 @@ public class KioskModeManager : Component, ISupportInitialize
             return;
         }
 
+        Form targetForm = _targetForm;
+        FormBorderStyle borderStyle = _savedBorderStyle;
+        bool topMost = _savedTopMost;
+        Rectangle bounds = _savedBounds;
+        FormWindowState windowState = _savedWindowState;
         StopMousePointerAutoHideTimer();
         ShowMousePointerIfHidden();
 
-        _targetForm.FormBorderStyle = _savedBorderStyle;
-        _targetForm.TopMost = _savedTopMost;
-        _targetForm.WindowState = FormWindowState.Normal;
-        _targetForm.Bounds = _savedBounds;
-        _targetForm.WindowState = _savedWindowState;
+        using (targetForm.SuspendPainting())
+        {
+            // Setters can reassign the component. Finish restoring only the captured form and state.
+            targetForm.FormBorderStyle = borderStyle;
+            if (targetForm.IsDisposed || targetForm.Disposing)
+            {
+                return;
+            }
 
-        SetFullScreenState(false);
+            targetForm.TopMost = topMost;
+            if (targetForm.IsDisposed || targetForm.Disposing)
+            {
+                return;
+            }
+
+            targetForm.WindowState = FormWindowState.Normal;
+            if (targetForm.IsDisposed || targetForm.Disposing)
+            {
+                return;
+            }
+
+            targetForm.Bounds = bounds;
+            if (targetForm.IsDisposed || targetForm.Disposing)
+            {
+                return;
+            }
+
+            targetForm.WindowState = windowState;
+            if (ReferenceEquals(targetForm, _targetForm) && !targetForm.IsDisposed && !targetForm.Disposing)
+            {
+                SetFullScreenState(false);
+            }
+        }
     }
 
     /// <summary>
@@ -529,7 +565,18 @@ public class KioskModeManager : Component, ISupportInitialize
     /// </summary>
     private void OnFormClosingStarted(object? sender, EventArgs e)
     {
-        if (ReferenceEquals(sender, _targetForm) && _isFullScreen)
+        if (TryInvokeOnFormThread(sender, () => OnFormClosingStarted(sender, e)))
+        {
+            return;
+        }
+
+        if (!ReferenceEquals(sender, _targetForm))
+        {
+            return;
+        }
+
+        _closePreparationDepth++;
+        if (_isFullScreen)
         {
             _restoreFullScreenOnCancelledClose = true;
             ExitFullScreen();
@@ -541,7 +588,17 @@ public class KioskModeManager : Component, ISupportInitialize
     /// </summary>
     private void OnFormClosingCancelled(object? sender, EventArgs e)
     {
+        if (TryInvokeOnFormThread(sender, () => OnFormClosingCancelled(sender, e)))
+        {
+            return;
+        }
+
         if (!ReferenceEquals(sender, _targetForm))
+        {
+            return;
+        }
+
+        if (_closePreparationDepth > 0 && --_closePreparationDepth > 0)
         {
             return;
         }
@@ -550,7 +607,8 @@ public class KioskModeManager : Component, ISupportInitialize
         _restoreFullScreenOnCancelledClose = false;
         if (restore && _targetForm is { IsDisposed: false, Disposing: false })
         {
-            EnterFullScreen();
+            // A preparation callback can throw before ExitFullScreen clears the state.
+            EnterFullScreen(preserveSavedState: _isFullScreen);
         }
     }
 
@@ -559,6 +617,11 @@ public class KioskModeManager : Component, ISupportInitialize
     /// </summary>
     private void OnFormClosed(object? sender, FormClosedEventArgs e)
     {
+        if (TryInvokeOnFormThread(sender, () => OnFormClosed(sender, e)))
+        {
+            return;
+        }
+
         if (!ReferenceEquals(sender, _targetForm))
         {
             return;
@@ -566,6 +629,7 @@ public class KioskModeManager : Component, ISupportInitialize
 
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
+        _closePreparationDepth = 0;
         try
         {
             SetFullScreenState(false);
@@ -574,13 +638,19 @@ public class KioskModeManager : Component, ISupportInitialize
         {
             if (ReferenceEquals(sender, _targetForm) && _targetForm?.Modal != true)
             {
-                DetachFromForm();
+                DetachFromForm(keepParentChangedSubscriptions:
+                    _containerControl is { IsDisposed: false, Disposing: false } and not Form);
             }
         }
     }
 
     private void OnFormDisposed(object? sender, EventArgs e)
     {
+        if (TryInvokeOnFormThread(sender, () => OnFormDisposed(sender, e)))
+        {
+            return;
+        }
+
         if (!ReferenceEquals(sender, _targetForm))
         {
             return;
@@ -588,6 +658,7 @@ public class KioskModeManager : Component, ISupportInitialize
 
         _pendingFullScreen = false;
         _restoreFullScreenOnCancelledClose = false;
+        _closePreparationDepth = 0;
         try
         {
             SetFullScreenState(false);
@@ -599,6 +670,19 @@ public class KioskModeManager : Component, ISupportInitialize
                 DetachFromForm();
             }
         }
+    }
+
+    private bool TryInvokeOnFormThread(object? sender, Action callback)
+    {
+        // The thread's marshalling window remains available while the form recreates its handle.
+        if (ReferenceEquals(sender, _targetForm)
+            && _marshallingControl is { InvokeRequired: true } marshallingControl)
+        {
+            marshallingControl.Invoke(callback);
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -655,6 +739,7 @@ public class KioskModeManager : Component, ISupportInitialize
         {
             _pendingFullScreen = false;
             _restoreFullScreenOnCancelledClose = false;
+            _closePreparationDepth = 0;
             ExitFullScreen();
             DetachFromForm();
             _mousePointerAutoHideTimer?.Dispose();
@@ -715,9 +800,12 @@ public class KioskModeManager : Component, ISupportInitialize
         }
     }
 
-    private void DetachFromForm()
+    private void DetachFromForm(bool keepParentChangedSubscriptions = false)
     {
-        ClearParentChangedSubscriptions();
+        if (!keepParentChangedSubscriptions)
+        {
+            ClearParentChangedSubscriptions();
+        }
 
         if (_messageFilter is not null)
         {
@@ -729,10 +817,39 @@ public class KioskModeManager : Component, ISupportInitialize
         StopMousePointerAutoHideTimer();
         ShowMousePointerIfHidden();
         _targetForm = null;
+        _marshallingControl = null;
     }
 
     private void OnContainerControlParentChanged(object? sender, EventArgs e)
     {
+        ContainerControl? containerControl = _containerControl;
+        if (containerControl is null || containerControl.IsDisposed || containerControl.Disposing)
+        {
+            _pendingFullScreen = false;
+            _restoreFullScreenOnCancelledClose = false;
+            _closePreparationDepth = 0;
+            try
+            {
+                if (_targetForm is { IsDisposed: false, Disposing: false })
+                {
+                    ExitFullScreen();
+                }
+                else
+                {
+                    SetFullScreenState(false);
+                }
+            }
+            finally
+            {
+                if (!_isFullScreen && ReferenceEquals(containerControl, _containerControl))
+                {
+                    DetachFromForm();
+                }
+            }
+
+            return;
+        }
+
         UpdateParentChangedSubscriptions();
 
         Form? newTarget = _containerControl as Form ?? _containerControl?.FindForm();
@@ -748,6 +865,7 @@ public class KioskModeManager : Component, ISupportInitialize
             ExitFullScreen();
         }
 
+        EnsureMessageMonitoring();
         ResolveTargetForm();
 
         if (restoreFullScreen)
@@ -785,7 +903,11 @@ public class KioskModeManager : Component, ISupportInitialize
         if (!ReferenceEquals(_targetForm, targetForm))
         {
             _restoreFullScreenOnCancelledClose = false;
+            _closePreparationDepth = 0;
             _targetForm = targetForm;
+            _marshallingControl = targetForm is null
+                ? null
+                : Application.ThreadContext.FromCurrent().MarshallingControl;
             UpdateFormObserver();
         }
 
@@ -816,12 +938,15 @@ public class KioskModeManager : Component, ISupportInitialize
         // taskbar, so there is only one window model to reason about.
         Rectangle fullScreenBounds = screen.Bounds;
 
-        // Apply fullscreen from a normal state so bounds and border changes do
-        // not operate on Windows' maximized window rectangle.
-        form.WindowState = FormWindowState.Normal;
-        form.FormBorderStyle = FormBorderStyle.None;
-        form.TopMost = _topMostInFullScreen;
-        form.Bounds = fullScreenBounds;
+        using (form.SuspendPainting())
+        {
+            // Apply fullscreen from a normal state so bounds and border changes do
+            // not operate on Windows' maximized window rectangle.
+            form.WindowState = FormWindowState.Normal;
+            form.FormBorderStyle = FormBorderStyle.None;
+            form.TopMost = _topMostInFullScreen;
+            form.Bounds = fullScreenBounds;
+        }
     }
 
     private void RefreshFullScreenBounds()
@@ -1093,6 +1218,7 @@ public class KioskModeManager : Component, ISupportInitialize
             _form = form;
             form.HandleCreated += OnFormHandleCreated;
             form.HandleDestroyed += OnFormHandleDestroyed;
+            form.DpiChanged += OnFormDpiChanged;
             form.FormClosingStarted += _owner.OnFormClosingStarted;
             form.FormClosingCancelled += _owner.OnFormClosingCancelled;
             form.FormClosed += _owner.OnFormClosed;
@@ -1110,6 +1236,7 @@ public class KioskModeManager : Component, ISupportInitialize
             {
                 _form.HandleCreated -= OnFormHandleCreated;
                 _form.HandleDestroyed -= OnFormHandleDestroyed;
+                _form.DpiChanged -= OnFormDpiChanged;
                 _form.FormClosingStarted -= _owner.OnFormClosingStarted;
                 _form.FormClosingCancelled -= _owner.OnFormClosingCancelled;
                 _form.FormClosed -= _owner.OnFormClosed;
@@ -1138,6 +1265,20 @@ public class KioskModeManager : Component, ISupportInitialize
             if (!HWND.IsNull)
             {
                 ReleaseHandle();
+            }
+        }
+
+        private void OnFormDpiChanged(object? sender, DpiChangedEventArgs e)
+        {
+            if (_form is { IsDisposed: false, Disposing: false, IsHandleCreated: true } form)
+            {
+                form.BeginInvoke(() =>
+                {
+                    if (ReferenceEquals(_owner._targetForm, form))
+                    {
+                        _owner.RefreshFullScreenBounds();
+                    }
+                });
             }
         }
 

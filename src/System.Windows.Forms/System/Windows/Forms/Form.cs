@@ -4113,14 +4113,19 @@ public partial class Form : ContainerControl
 
         internal void RaiseClosing(Form form, FormClosingEventArgs e, bool raiseClosing = false)
         {
-            if (!_forms.Contains(form))
+            bool prepare = !_forms.Contains(form);
+            if (prepare)
             {
                 _forms.Add(form);
             }
 
             try
             {
-                ((EventHandler?)form.Events[s_formClosingStartedEvent])?.Invoke(form, EventArgs.Empty);
+                if (prepare)
+                {
+                    ((EventHandler?)form.Events[s_formClosingStartedEvent])?.Invoke(form, EventArgs.Empty);
+                }
+
                 if (raiseClosing)
                 {
 #pragma warning disable WFDEV004 // Type or member is obsolete - compat

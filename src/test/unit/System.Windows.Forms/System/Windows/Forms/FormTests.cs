@@ -311,6 +311,135 @@ public partial class FormTests
     }
 
     [WinFormsFact]
+    public async Task Form_ShowAsync_DisposedBeforeCallback_ReturnsCompletedTask()
+    {
+        Form form = new();
+
+        Task showTask = form.ShowAsync();
+        form.Dispose();
+
+        await showTask.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [WinFormsFact]
+    public async Task Form_ShowAsync_HiddenForm_RedisplaysAndReturnsSameTask()
+    {
+        using Form form = new();
+
+        TaskCompletionSource formShown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.VisibleChanged += (sender, e) =>
+        {
+            if (form.Visible)
+            {
+                formShown.TrySetResult();
+            }
+        };
+
+        Task first = form.ShowAsync();
+
+        await formShown.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        form.Hide();
+        Assert.False(form.Visible);
+
+        formShown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task second = form.ShowAsync();
+
+        await formShown.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Same(first, second);
+        Assert.True(form.Visible);
+
+        form.Close();
+        await first.WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [WinFormsFact]
+    public async Task Form_ShowAsync_HiddenFormWithOwner_RedisplaysWithOriginalOwner()
+    {
+        using Form owner = new();
+        using Form form = new();
+        owner.Show();
+
+        Task first = form.ShowAsync(owner);
+        await WaitForShownAsync(form);
+
+        form.Hide();
+        Assert.False(form.Visible);
+        Assert.Same(owner, form.Owner);
+
+        Task second = form.ShowAsync();
+
+        await WaitForShownAsync(form);
+
+        Assert.Same(first, second);
+        Assert.True(form.Visible);
+        Assert.Same(owner, form.Owner);
+
+        form.Close();
+        await first.WaitAsync(TimeSpan.FromSeconds(30));
+        owner.Close();
+    }
+
+    [WinFormsFact]
+    public async Task Form_ShowAsync_HiddenMdiChild_RedisplaysAndReturnsSameTask()
+    {
+        using Form mdiParent = new();
+        mdiParent.IsMdiContainer = true;
+
+        using Form child = new();
+        child.MdiParent = mdiParent;
+
+        mdiParent.Show();
+
+        Task first = child.ShowAsync();
+        await WaitForShownAsync(child);
+
+        child.Hide();
+        Assert.False(child.Visible);
+
+        Task second = child.ShowAsync();
+
+        await WaitForShownAsync(child);
+
+        Assert.Same(first, second);
+        Assert.True(child.Visible);
+        Assert.True(child.IsMdiChild);
+        Assert.Same(mdiParent, child.MdiParent);
+
+        child.Close();
+        await first.WaitAsync(TimeSpan.FromSeconds(30));
+        mdiParent.Close();
+    }
+
+    private static async Task WaitForShownAsync(Form form)
+    {
+        if (form.Visible)
+        {
+            return;
+        }
+
+        TaskCompletionSource shown = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        form.VisibleChanged += OnVisibleChanged;
+
+        try
+        {
+            await shown.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        finally
+        {
+            form.VisibleChanged -= OnVisibleChanged;
+        }
+
+        void OnVisibleChanged(object sender, EventArgs e)
+        {
+            if (form.Visible)
+            {
+                shown.TrySetResult();
+            }
+        }
+    }
+
+    [WinFormsFact]
     public static void Form_Ctor_show_icon_by_default()
     {
         using Form form = new();

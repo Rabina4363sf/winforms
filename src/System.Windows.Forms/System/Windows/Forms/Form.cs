@@ -173,8 +173,8 @@ public partial class Form : ContainerControl
     private bool _inRecreateHandle;
 
     private TaskCompletionSource? _nonModalFormCompletion;
-    private IWin32Window? _nonModalFormOwner;
-    private bool _nonModalFormShowStarted;
+    private SynchronizationContext? _nonModalFormSynchronizationContext;
+    private bool _nonModalFormShowPending;
     private TaskCompletionSource<DialogResult>? _modalFormCompletion;
     private readonly Lock _lock = new();
 
@@ -3580,8 +3580,8 @@ public partial class Form : ContainerControl
             {
                 _nonModalFormCompletion?.TrySetResult();
                 _nonModalFormCompletion = null;
-                _nonModalFormOwner = null;
-                _nonModalFormShowStarted = false;
+                _nonModalFormSynchronizationContext = null;
+                _nonModalFormShowPending = false;
             }
         }
         else
@@ -4100,33 +4100,32 @@ public partial class Form : ContainerControl
         // Remove the form from Application.OpenForms (nothing happens if isn't present)
         Application.OpenForms.Remove(this);
 
+        TaskCompletionSource? completion;
+        lock (_lock)
+        {
+            completion = _nonModalFormCompletion;
+        }
+
         try
         {
             ((FormClosedEventHandler?)Events[s_formClosedEvent])?.Invoke(this, e);
 
             // This effectively ends an `await form.ShowAsync();` call.
-            lock (_lock)
-            {
-                _nonModalFormCompletion?.TrySetResult();
-                _nonModalFormCompletion = null;
-                _nonModalFormOwner = null;
-                _nonModalFormShowStarted = false;
-            }
+            completion?.TrySetResult();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (completion is not null)
+        {
+            completion.TrySetException(ex);
+        }
+        finally
         {
             lock (_lock)
             {
-                if (_nonModalFormCompletion is not null)
+                if (ReferenceEquals(_nonModalFormCompletion, completion))
                 {
-                    _nonModalFormCompletion?.TrySetException(ex);
                     _nonModalFormCompletion = null;
-                    _nonModalFormOwner = null;
-                    _nonModalFormShowStarted = false;
-                }
-                else
-                {
-                    throw;
+                    _nonModalFormSynchronizationContext = null;
+                    _nonModalFormShowPending = false;
                 }
             }
         }
@@ -5622,8 +5621,10 @@ public partial class Form : ContainerControl
     ///  </para>
     ///  <para>
     ///   Calling this method again while the form is already being displayed asynchronously
-    ///   (and has not yet completed) mirrors the idempotent behavior of <see cref="Show(IWin32Window?)"/>:
+    ///   (and has not yet completed) mirrors the idempotent behavior of <see cref="Control.Show()"/>:
     ///   instead of throwing, the previously returned <see cref="Task"/> is returned again.
+    ///   If the form has been hidden, it is shown again on its original synchronization context,
+    ///   preserving its current owner unless a new <paramref name="owner"/> is supplied.
     ///   Mixing this method with a pending <see cref="ShowDialogAsync(IWin32Window)"/> call on the
     ///   same form, however, is not supported and will throw an <see cref="InvalidOperationException"/>.
     ///  </para>
@@ -5677,7 +5678,10 @@ public partial class Form : ContainerControl
     ///  <para>Thrown if:</para>
     ///  <list type="bullet">
     ///   <item><description>
-    ///    An <paramref name="owner"/> is supplied and the form is already visible, is disabled,
+    ///    The form is already visible when the initial asynchronous show with an <paramref name="owner"/> executes.
+    ///   </description></item>
+    ///   <item><description>
+    ///    An <paramref name="owner"/> is supplied and the form is disabled,
     ///    is not a top-level form (for example an MDI child), or is trying to set itself as its own owner.
     ///   </description></item>
     ///   <item><description>
@@ -5695,7 +5699,8 @@ public partial class Form : ContainerControl
         // We lock the access to the task completion source to prevent
         // multiple calls to ShowAsync from interfering with each other.
         TaskCompletionSource completion;
-        bool queueShow;
+        SynchronizationContext syncContext;
+        bool isRedisplay;
         lock (_lock)
         {
             if (_modalFormCompletion is not null)
@@ -5705,41 +5710,49 @@ public partial class Form : ContainerControl
 
             if (_nonModalFormCompletion is not null)
             {
-                // Mirrors Show(), which is idempotent when called on an already-visible form.
                 completion = _nonModalFormCompletion;
-                queueShow = !Visible
-                    && _nonModalFormShowStarted
-                    && !_nonModalFormCompletion.Task.IsCompleted;
-                owner = _nonModalFormOwner;
+                if (_nonModalFormShowPending || completion.Task.IsCompleted)
+                {
+                    return completion.Task;
+                }
+
+                syncContext = _nonModalFormSynchronizationContext!;
+                isRedisplay = true;
             }
             else
             {
-                _nonModalFormCompletion = new(
+                if (SynchronizationContext.Current is null)
+                {
+                    WindowsFormsSynchronizationContext.InstallIfNeeded();
+                }
+
+                syncContext = SynchronizationContext.Current
+                    ?? throw new InvalidOperationException(SR.FormOrTaskDialog_NoSyncContextForShowAsync);
+
+                completion = new(
                     new WeakReference<Form>(this),
                     TaskCreationOptions.RunContinuationsAsynchronously);
-                completion = _nonModalFormCompletion;
-                _nonModalFormOwner = owner;
-                _nonModalFormShowStarted = false;
-                queueShow = true;
+                _nonModalFormCompletion = completion;
+                _nonModalFormSynchronizationContext = syncContext;
+                isRedisplay = false;
             }
+
+            _nonModalFormShowPending = true;
         }
 
-        if (queueShow)
+        try
         {
-            if (SynchronizationContext.Current is null)
-            {
-                WindowsFormsSynchronizationContext.InstallIfNeeded();
-            }
-
-            var syncContext = SynchronizationContext.Current
-                ?? throw new InvalidOperationException(SR.FormOrTaskDialog_NoSyncContextForShowAsync);
-
-            syncContext.Post((state) => ShowFormInternally(owner), null);
+            syncContext.Post(state => ShowFormInternally(), null);
+        }
+        catch (Exception ex)
+        {
+            FaultShowOperation(ex);
+            throw;
         }
 
         return completion.Task;
 
-        void ShowFormInternally(IWin32Window? owner)
+        void ShowFormInternally()
         {
             lock (_lock)
             {
@@ -5749,11 +5762,16 @@ public partial class Form : ContainerControl
                     return;
                 }
 
-                _nonModalFormShowStarted = true;
+                _nonModalFormShowPending = false;
             }
 
             try
             {
+                if (isRedisplay && Visible)
+                {
+                    return;
+                }
+
                 // Show(owner) always throws for non-top-level forms (e.g. MDI children).
                 if (owner is not null)
                 {
@@ -5766,15 +5784,20 @@ public partial class Form : ContainerControl
             }
             catch (Exception ex)
             {
-                lock (_lock)
+                FaultShowOperation(ex);
+            }
+        }
+
+        void FaultShowOperation(Exception exception)
+        {
+            lock (_lock)
+            {
+                completion.TrySetException(exception);
+                if (ReferenceEquals(_nonModalFormCompletion, completion))
                 {
-                    if (ReferenceEquals(_nonModalFormCompletion, completion))
-                    {
-                        completion.TrySetException(ex);
-                        _nonModalFormCompletion = null;
-                        _nonModalFormOwner = null;
-                        _nonModalFormShowStarted = false;
-                    }
+                    _nonModalFormCompletion = null;
+                    _nonModalFormSynchronizationContext = null;
+                    _nonModalFormShowPending = false;
                 }
             }
         }

@@ -5605,7 +5605,7 @@ public partial class Form : ContainerControl
             }
 
             // Set the new owner.
-            PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, ownerHwnd);
+            HWND previousNativeOwner = (HWND)PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, ownerHwnd);
 
             if ((replaceManagedOwner || Properties.ContainsKey(s_propNativeOwnerOnRedisplay))
                 && PInvoke.GetWindow(HWNDInternal, GET_WINDOW_CMD.GW_OWNER) == ownerHwnd.Handle)
@@ -5620,6 +5620,12 @@ public partial class Form : ContainerControl
                     Properties.RemoveValue(s_propDialogOwner);
                     Properties.RemoveValue(s_propOwner);
                     oldOwner?.RemoveOwnedForm(this);
+                }
+                else if (!replaceManagedOwner && owner is not null && previousNativeOwner == ownerHwnd.Handle)
+                {
+                    // A synchronous reshow with the same HWND must not discard the async owner's tracking.
+                    Properties.AddValue(s_propNativeOwnerOnRedisplay, ownerHwnd.Handle);
+                    Properties.RemoveValue(s_propDialogOwner);
                 }
                 else
                 {

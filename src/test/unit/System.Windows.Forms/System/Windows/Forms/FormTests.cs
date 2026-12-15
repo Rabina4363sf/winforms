@@ -601,6 +601,39 @@ public partial class FormTests
         await next.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
     }
 
+    [WinFormsFact]
+    public async Task Form_ShowAsync_SynchronousRedisplayWithSameNativeOwner_CompletesWhenOwnerCloses()
+    {
+        using Form originalOwner = new();
+        using Form replacementWindow = new();
+        using Form form = new();
+        originalOwner.Show();
+        replacementWindow.Show();
+        Task first = form.ShowAsync(originalOwner);
+        await DrainShowAsyncCallbacksAsync();
+        form.Hide();
+
+        var owner = new Mock<IWin32Window>(MockBehavior.Strict);
+        owner.SetupGet(window => window.Handle).Returns(replacementWindow.Handle);
+        Assert.Same(first, form.ShowAsync(owner.Object));
+        await DrainShowAsyncCallbacksAsync();
+        HWND replacementHandle = (HWND)replacementWindow.Handle;
+        Assert.Equal(replacementHandle, PInvoke.GetWindow(form, GET_WINDOW_CMD.GW_OWNER));
+
+        form.Hide();
+        form.Show(owner.Object);
+        Assert.True(form.Visible);
+        Assert.Equal(replacementHandle, PInvoke.GetWindow(form, GET_WINDOW_CMD.GW_OWNER));
+        Assert.False(first.IsCompleted);
+
+        replacementWindow.Close();
+        await DrainShowAsyncCallbacksAsync();
+
+        Assert.False(form.IsHandleCreated);
+        Assert.True(first.IsCompletedSuccessfully);
+        Assert.False(form.Visible);
+    }
+
     [WinFormsTheory]
     [BoolData]
     public async Task Form_ShowAsync_HiddenForm_WithExplicitOwner_UpdatesOwner(bool initiallyOwned)

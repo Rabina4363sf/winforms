@@ -113,6 +113,7 @@ public partial class Form : ContainerControl
     private static readonly int s_propCancelButton = PropertyStore.CreateKey();
     private static readonly int s_propDefaultButton = PropertyStore.CreateKey();
     private static readonly int s_propDialogOwner = PropertyStore.CreateKey();
+    private static readonly int s_propNativeOwnerOnRedisplay = PropertyStore.CreateKey();
 
     private static readonly int s_propOwner = PropertyStore.CreateKey();
     private static readonly int s_propOwnedForms = PropertyStore.CreateKey();
@@ -780,7 +781,11 @@ public partial class Form : ContainerControl
                 cp.ExStyle |= (int)WINDOW_EX_STYLE.WS_EX_LAYERED;
             }
 
-            if (Properties.TryGetValue(s_propDialogOwner, out IWin32Window? dialogOwner))
+            if (TopLevel && NativeOwnerOnRedisplay is { IsNull: false } nativeOwner)
+            {
+                cp.Parent = nativeOwner;
+            }
+            else if (Properties.TryGetValue(s_propDialogOwner, out IWin32Window? dialogOwner))
             {
                 cp.Parent = GetSafeHandle(dialogOwner).Handle;
             }
@@ -1632,7 +1637,7 @@ public partial class Form : ContainerControl
         set
         {
             Form? ownerOld = OwnerInternal;
-            if (ownerOld == value)
+            if (ownerOld == value && !Properties.ContainsKey(s_propNativeOwnerOnRedisplay))
             {
                 return;
             }
@@ -1645,6 +1650,7 @@ public partial class Form : ContainerControl
             CheckParentingCycle(this, value);
             CheckParentingCycle(value, this);
 
+            Properties.RemoveValue(s_propNativeOwnerOnRedisplay);
             Properties.RemoveValue(s_propOwner);
 
             ownerOld?.RemoveOwnedForm(this);
@@ -1658,6 +1664,11 @@ public partial class Form : ContainerControl
     }
 
     internal Form? OwnerInternal => Properties.GetValueOrDefault<Form?>(s_propOwner);
+
+    private HWND NativeOwnerOnRedisplay
+        => Properties.TryGetValue(s_propNativeOwnerOnRedisplay, out HWND owner) && PInvoke.IsWindow(owner)
+            ? owner
+            : HWND.Null;
 
     /// <summary>
     ///  Gets or sets the restored bounds of the Form.
@@ -3415,7 +3426,7 @@ public partial class Form : ContainerControl
             }
 
             // In order for a window not to have a taskbar entry, it must be owned.
-            if (!ShowInTaskbar && OwnerInternal is null && TopLevel)
+            if (!ShowInTaskbar && OwnerInternal is null && TopLevel && NativeOwnerOnRedisplay.IsNull)
             {
                 PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, TaskbarOwner);
 
@@ -3554,6 +3565,7 @@ public partial class Form : ContainerControl
             }
 
             Properties.RemoveValue(s_propDialogOwner);
+            Properties.RemoveValue(s_propNativeOwnerOnRedisplay);
 
             if (Properties.TryGetValue(s_propOwnedForms, out List<Form>? ownedForms))
             {
@@ -4993,6 +5005,12 @@ public partial class Form : ContainerControl
         EnumThreadWindowsCallback? callback = null;
         if (IsHandleCreated)
         {
+            if (Properties.ContainsKey(s_propNativeOwnerOnRedisplay))
+            {
+                // The native owner may have recreated its own handle since redisplay.
+                Properties.AddValue(s_propNativeOwnerOnRedisplay, PInvoke.GetWindow(HWNDInternal, GET_WINDOW_CMD.GW_OWNER));
+            }
+
             // First put all the owned windows into a list
             callback = new EnumThreadWindowsCallback(HWND);
             PInvokeCore.EnumCurrentThreadWindows(callback.Callback);
@@ -5531,6 +5549,9 @@ public partial class Form : ContainerControl
     ///  </para>
     /// </remarks>
     public void Show(IWin32Window? owner)
+        => ShowCore(owner, replaceManagedOwner: false);
+
+    private void ShowCore(IWin32Window? owner, bool replaceManagedOwner)
     {
         if (owner == this)
         {
@@ -5585,6 +5606,26 @@ public partial class Form : ContainerControl
 
             // Set the new owner.
             PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, ownerHwnd);
+
+            if ((replaceManagedOwner || Properties.ContainsKey(s_propNativeOwnerOnRedisplay))
+                && PInvoke.GetWindow(HWNDInternal, GET_WINDOW_CMD.GW_OWNER) == ownerHwnd.Handle)
+            {
+                if (replaceManagedOwner
+                    && owner is not Form
+                    && ReferenceEquals(OwnerInternal, oldOwner)
+                    && (oldOwner is null || ownerHwnd.Handle != oldOwner.HWNDInternal))
+                {
+                    // Track the HWND Windows accepted, not a wrapper that may return a different handle later.
+                    Properties.AddValue(s_propNativeOwnerOnRedisplay, ownerHwnd.Handle);
+                    Properties.RemoveValue(s_propDialogOwner);
+                    Properties.RemoveValue(s_propOwner);
+                    oldOwner?.RemoveOwnedForm(this);
+                }
+                else
+                {
+                    Properties.RemoveValue(s_propNativeOwnerOnRedisplay);
+                }
+            }
         }
 
         Visible = true;
@@ -5711,7 +5752,7 @@ public partial class Form : ContainerControl
             if (_nonModalFormCompletion is not null)
             {
                 completion = _nonModalFormCompletion;
-                if (_nonModalFormShowPending || completion.Task.IsCompleted)
+                if (_nonModalFormShowPending || completion.Task.IsCompleted || DesiredVisibility)
                 {
                     return completion.Task;
                 }
@@ -5775,7 +5816,7 @@ public partial class Form : ContainerControl
                 // Show(owner) always throws for non-top-level forms (e.g. MDI children).
                 if (owner is not null)
                 {
-                    Show(owner);
+                    ShowCore(owner, replaceManagedOwner: isRedisplay);
                 }
                 else
                 {
@@ -6285,12 +6326,14 @@ public partial class Form : ContainerControl
             {
                 ownerHwnd = owner;
             }
-            else
+            else if (NativeOwnerOnRedisplay is { IsNull: false } nativeOwner)
             {
-                if (!ShowInTaskbar)
-                {
-                    ownerHwnd = TaskbarOwner;
-                }
+                PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, (nint)nativeOwner);
+                return;
+            }
+            else if (!ShowInTaskbar)
+            {
+                ownerHwnd = TaskbarOwner;
             }
 
             PInvokeCore.SetWindowLong(this, WINDOW_LONG_PTR_INDEX.GWL_HWNDPARENT, ownerHwnd);
@@ -7184,6 +7227,24 @@ public partial class Form : ContainerControl
         // WM_DESTROY.
         _ownerWindow?.DestroyHandle();
         _ownerWindow = null;
+
+        if (!_inRecreateHandle && Properties.ContainsKey(s_propNativeOwnerOnRedisplay))
+        {
+            // Windows can destroy a natively owned window without sending WM_CLOSE to it.
+            Properties.RemoveValue(s_propNativeOwnerOnRedisplay);
+            SetState(States.Visible, false);
+            CalledOnLoad = false;
+            CalledMakeVisible = false;
+            CalledCreateControl = false;
+
+            lock (_lock)
+            {
+                _nonModalFormCompletion?.TrySetResult();
+                _nonModalFormCompletion = null;
+                _nonModalFormSynchronizationContext = null;
+                _nonModalFormShowPending = false;
+            }
+        }
 
         if (Modal && _dialogResult == DialogResult.None)
         {

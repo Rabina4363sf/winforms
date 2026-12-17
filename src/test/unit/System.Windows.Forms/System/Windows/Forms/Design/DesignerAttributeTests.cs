@@ -20,7 +20,6 @@ public class DesignerAttributeTests
     [
         $"System.Windows.Forms.Design.AxDesigner, {Assemblies.SystemDesign}",
         $"System.Windows.Forms.Design.AxHostDesigner, {Assemblies.SystemDesign}",
-        $"System.Windows.Forms.Design.ControlBindingsConverter, {Assemblies.SystemDesign}",
         $"System.Windows.Forms.Design.DataGridColumnCollectionEditor, {Assemblies.SystemDesign}",
         $"System.Windows.Forms.Design.DataGridColumnStyleFormatEditor, {Assemblies.SystemDesign}",
         $"System.Windows.Forms.Design.DataGridColumnStyleMappingNameEditor, {Assemblies.SystemDesign}",

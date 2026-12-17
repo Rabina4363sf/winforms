@@ -11,7 +11,6 @@ namespace System.Windows.Forms;
 /// </summary>
 [DefaultEvent(nameof(CollectionChanged))]
 [Editor($"System.Drawing.Design.UITypeEditor, {Assemblies.SystemDrawing}", typeof(UITypeEditor))]
-[TypeConverter($"System.Windows.Forms.Design.ControlBindingsConverter, {Assemblies.SystemDesign}")]
 public class ControlBindingsCollection : BindingsCollection
 {
     private readonly IBindableComponent _control;

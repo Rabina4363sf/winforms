@@ -15,6 +15,29 @@ namespace System.Drawing.Design.Tests;
 public class ToolboxItemComponentCreationTests
 {
     [StaTheory]
+    [InlineData(typeof(Label))]
+    [InlineData(typeof(LinkLabel))]
+    [InlineData(typeof(CheckBox))]
+    [InlineData(typeof(RadioButton))]
+    public void CreateComponents_AutoSizingControlFromToolboxEnablesAutoSize(Type controlType)
+    {
+        var attribute = Assert.IsType<ToolboxItemAttribute>(
+            TypeDescriptor.GetAttributes(controlType)[typeof(ToolboxItemAttribute)]);
+        var item = Assert.IsAssignableFrom<ToolboxItem>(Activator.CreateInstance(attribute.ToolboxItemType!, controlType));
+
+        using var unhosted = Assert.IsAssignableFrom<Control>(Assert.Single(item.CreateComponents()!));
+        Assert.IsType(controlType, unhosted);
+        Assert.True(unhosted.AutoSize);
+
+        using DesignSurface surface = new(typeof(Form));
+        IDesignerHost host = GetHost(surface);
+        var hosted = Assert.IsAssignableFrom<Control>(Assert.Single(item.CreateComponents(host)!));
+        Assert.IsType(controlType, hosted);
+        Assert.Same(host.Container, hosted.Site?.Container);
+        Assert.True(hosted.AutoSize);
+    }
+
+    [StaTheory]
     [InlineData(false, null)]
     [InlineData(true, null)]
     [InlineData(true, "Toolbox default")]

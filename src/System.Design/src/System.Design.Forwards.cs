@@ -33,6 +33,9 @@ using System.Runtime.CompilerServices;
 [assembly: TypeForwardedTo(typeof(System.Windows.Forms.Design.DataGridViewColumnDataPropertyNameEditor))]
 [assembly: TypeForwardedTo(typeof(System.Windows.Forms.Design.DataGridViewColumnCollectionEditor))]
 
+// internal toolbox items
+[assembly: TypeForwardedTo(typeof(System.Windows.Forms.Design.AutoSizeToolboxItem))]
+
 // internal serializers
 [assembly: TypeForwardedTo(typeof(System.Windows.Forms.Design.ControlCodeDomSerializer))]
 [assembly: TypeForwardedTo(typeof(System.Windows.Forms.Design.DataGridViewRowCollectionCodeDomSerializer))]

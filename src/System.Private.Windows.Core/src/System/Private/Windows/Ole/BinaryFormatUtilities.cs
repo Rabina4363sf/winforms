@@ -135,12 +135,14 @@ internal static partial class BinaryFormatUtilities<TNrbfSerializer>
             if (s_nrbfSerializer.TryBindToType(record.TypeName, out Type? type))
 #endif
             {
-                if (request.TypedRequest
-                    // If we can't match the root exactly, then we fall back to the binder.
-                    && type != typeof(T)
-                    && binder.BindToType(record.TypeName) != typeof(T))
+                if (request.TypedRequest && type != typeof(T))
                 {
-                    return false;
+                    Type boundType = binder.BindToType(record.TypeName, out bool resolvedExplicitly);
+                    if (boundType != typeof(T)
+                        && !(resolvedExplicitly && type.IsArray && boundType == type && type.IsAssignableTo(typeof(T))))
+                    {
+                        return false;
+                    }
                 }
 
 #if NET

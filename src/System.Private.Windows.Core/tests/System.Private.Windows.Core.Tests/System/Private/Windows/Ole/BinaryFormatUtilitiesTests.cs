@@ -246,6 +246,26 @@ public sealed partial class BinaryFormatUtilitiesTests : BinaryFormatUtilitesTes
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData(typeof(string[]))]
+    public void TryReadObjectFromStream_IntArray_BaseResolverWithoutMatchingTypeFails(Type? resolvedType)
+    {
+        using MemoryStream stream = new();
+        BinaryFormatUtilities.WriteObjectToStream(stream, new int[] { 1, 2, 3 }, "test");
+        stream.Position = 0;
+
+        DataRequest request = new()
+        {
+            Format = "test",
+            TypedRequest = true,
+            Resolver = _ => resolvedType
+        };
+
+        BinaryFormatUtilities.TryReadObjectFromStream(stream, in request, out Array? result).Should().BeFalse();
+        result.Should().BeNull();
+    }
+
+    [Theory]
     [EnumData<DataType>]
     public void TryReadObjectFromStream_IntArray_TypedToBaseFails(DataType dataType)
     {

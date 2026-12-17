@@ -93,15 +93,22 @@ internal sealed class TypeBinder<TNrbfSerializer> : SerializationBinder, ITypeRe
         return BindToType(parsed);
     }
 
-    public Type BindToType(TypeName typeName) => TryBindToType(typeName, out Type? type)
+    public Type BindToType(TypeName typeName) => BindToType(typeName, out _);
+
+    public Type BindToType(TypeName typeName, out bool resolvedExplicitly) =>
+        TryBindToType(typeName, out Type? type, out resolvedExplicitly)
         ? type
         : throw new NotSupportedException(string.Format(
             _resolver is null ? SR.ClipboardOrDragDrop_UseTypedAPI : SR.ClipboardOrDragDrop_TypedAPI_InvalidResolver,
             typeName.AssemblyQualifiedName));
 
-    public bool TryBindToType(TypeName typeName, [NotNullWhen(true)] out Type? type)
+    public bool TryBindToType(TypeName typeName, [NotNullWhen(true)] out Type? type) =>
+        TryBindToType(typeName, out type, out _);
+
+    private bool TryBindToType(TypeName typeName, [NotNullWhen(true)] out Type? type, out bool resolvedExplicitly)
     {
         ArgumentNullException.ThrowIfNull(typeName);
+        resolvedExplicitly = false;
 
         if (!_isTypedRequest)
         {
@@ -136,6 +143,8 @@ internal sealed class TypeBinder<TNrbfSerializer> : SerializationBinder, ITypeRe
             type = null;
             return false;
         }
+
+        resolvedExplicitly = type is not null;
 
         // Explicit resolver returned null, fall back to implicit support.
         if (type is null

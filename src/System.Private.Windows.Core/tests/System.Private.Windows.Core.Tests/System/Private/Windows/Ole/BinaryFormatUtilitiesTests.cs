@@ -246,13 +246,15 @@ public sealed partial class BinaryFormatUtilitiesTests : BinaryFormatUtilitesTes
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(typeof(string[]))]
-    public void TryReadObjectFromStream_IntArray_BaseResolverWithoutMatchingTypeFails(Type? resolvedType)
+    [InlineData(DataType.BinaryFormat, null)]
+    [InlineData(DataType.BinaryFormat, typeof(string[]))]
+#if NET
+    [InlineData(DataType.Json, null)]
+    [InlineData(DataType.Json, typeof(string[]))]
+#endif
+    public void TryReadObjectFromStream_IntArray_BaseResolverWithoutMatchingTypeFails(DataType dataType, Type? resolvedType)
     {
-        using MemoryStream stream = new();
-        BinaryFormatUtilities.WriteObjectToStream(stream, new int[] { 1, 2, 3 }, "test");
-        stream.Position = 0;
+        using MemoryStream stream = CreateStream(dataType, new int[] { 1, 2, 3 });
 
         DataRequest request = new()
         {

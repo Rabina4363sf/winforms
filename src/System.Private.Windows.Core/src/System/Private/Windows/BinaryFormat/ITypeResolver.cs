@@ -16,6 +16,11 @@ internal interface ITypeResolver
     Type BindToType(TypeName typeName);
 
     /// <summary>
+    ///  Resolves the type and reports whether a caller-provided resolver returned it directly.
+    /// </summary>
+    Type BindToType(TypeName typeName, out bool resolvedExplicitly);
+
+    /// <summary>
     ///  Tries to resolve the given type name against the specified library.
     /// </summary>
     bool TryBindToType(TypeName typeName, [NotNullWhen(true)] out Type? type);

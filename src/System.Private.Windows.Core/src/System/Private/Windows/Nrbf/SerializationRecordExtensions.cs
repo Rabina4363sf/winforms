@@ -589,8 +589,13 @@ internal static class SerializationRecordExtensions
             throw new SerializationException(SR.ClipboardOrDragDrop_JsonDeserializationFailed);
         }
 
-        Type? boundType = resolver.BindToType(typeName);
-        if (boundType != typeof(T) && typeof(T) != typeof(object))
+        Type? boundType = resolver.BindToType(typeName, out bool resolvedExplicitly);
+        if (boundType != typeof(T)
+            && typeof(T) != typeof(object)
+            && !(resolvedExplicitly
+                && boundType is { IsArray: true }
+                && boundType.IsAssignableTo(typeof(T))
+                && boundType.Matches(typeName, TypeNameComparison.AllButAssemblyVersion)))
         {
             // Not the type the caller asked for.
             return (isJsonData: true, isValidType: false);

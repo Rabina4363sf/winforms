@@ -590,12 +590,14 @@ internal static class SerializationRecordExtensions
         }
 
         Type? boundType = resolver.BindToType(typeName, out bool resolvedExplicitly);
+        Type targetType = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
         if (boundType != typeof(T)
-            && typeof(T) != typeof(object)
+            && boundType != targetType
+            && targetType != typeof(object)
             && !(resolvedExplicitly
-                && boundType is { IsArray: true }
-                && boundType.IsAssignableTo(typeof(T))
-                && boundType.Matches(typeName, TypeNameComparison.AllButAssemblyVersion)))
+                && boundType is not null
+                && boundType.IsAssignableTo(targetType)
+                && (!boundType.IsArray || boundType.Matches(typeName, TypeNameComparison.AllButAssemblyVersion))))
         {
             // Not the type the caller asked for.
             return (isJsonData: true, isValidType: false);

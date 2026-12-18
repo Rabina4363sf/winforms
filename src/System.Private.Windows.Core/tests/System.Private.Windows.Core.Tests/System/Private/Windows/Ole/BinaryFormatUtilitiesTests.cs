@@ -493,7 +493,7 @@ public sealed partial class BinaryFormatUtilitiesTests : BinaryFormatUtilitesTes
 
     [Theory]
     [EnumData<DataType>]
-    public void TryReadObjectFromStream_Class_DerivedAsBaseWithResolverFails(DataType dataType)
+    public void TryReadObjectFromStream_Class_DerivedAsBaseWithResolverSucceeds(DataType dataType)
     {
         using BinaryFormatterScope scope = new(enable: dataType == DataType.BinaryFormat);
         using BinaryFormatterInClipboardDragDropScope clipboardScope = new(enable: dataType == DataType.BinaryFormat);
@@ -520,8 +520,18 @@ public sealed partial class BinaryFormatUtilitiesTests : BinaryFormatUtilitesTes
                 : throw new NotSupportedException()
         };
 
-        BinaryFormatUtilities.TryReadObjectFromStream(stream, ref request, out BaseClass? result).Should().BeFalse();
-        result.Should().BeNull();
+        BinaryFormatUtilities.TryReadObjectFromStream(stream, ref request, out BaseClass? result).Should().BeTrue();
+        result.Should().BeOfType<DerivedClass>();
+
+        request = new()
+        {
+            Format = "test",
+            TypedRequest = true,
+            Resolver = _ => typeof(string)
+        };
+
+        BinaryFormatUtilities.TryReadObjectFromStream(stream, ref request, out BaseClass? incompatibleResult).Should().BeFalse();
+        incompatibleResult.Should().BeNull();
     }
 
     [Serializable]

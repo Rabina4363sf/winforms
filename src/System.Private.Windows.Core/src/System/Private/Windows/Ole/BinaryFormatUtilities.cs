@@ -125,6 +125,7 @@ internal static partial class BinaryFormatUtilities<TNrbfSerializer>
         }
 
         TypeBinder<TNrbfSerializer> binder = new(typeof(T), in request);
+        Type? resolvedDerivedType = null;
 
         if (record is not null)
         {
@@ -139,9 +140,14 @@ internal static partial class BinaryFormatUtilities<TNrbfSerializer>
                 {
                     Type boundType = binder.BindToType(record.TypeName, out bool resolvedExplicitly);
                     if (boundType != typeof(T)
-                        && !(resolvedExplicitly && type.IsArray && boundType == type && type.IsAssignableTo(typeof(T))))
+                        && !(resolvedExplicitly && boundType == type && boundType.IsAssignableTo(typeof(T))))
                     {
                         return false;
+                    }
+
+                    if (resolvedExplicitly && boundType != typeof(T))
+                    {
+                        resolvedDerivedType = boundType;
                     }
                 }
 
@@ -181,11 +187,18 @@ internal static partial class BinaryFormatUtilities<TNrbfSerializer>
             // JSON type info is nested, so this has to come after the JSON attempt.
             if (request.TypedRequest && !typeof(T).Matches(record.TypeName, TypeNameComparison.AllButAssemblyVersion))
             {
-                if (binder.BindToType(record.TypeName) != typeof(T))
+                Type boundType = binder.BindToType(record.TypeName, out bool resolvedExplicitly);
+                if (boundType != typeof(T)
+                    && !(resolvedExplicitly && boundType.IsAssignableTo(typeof(T))))
                 {
                     // Typed request where the root type is not what was requested.
                     // Untyped requests are allowed to deserialize any type.
                     return false;
+                }
+
+                if (resolvedExplicitly && boundType != typeof(T))
+                {
+                    resolvedDerivedType = boundType;
                 }
             }
         }
@@ -251,7 +264,8 @@ internal static partial class BinaryFormatUtilities<TNrbfSerializer>
         if (value is T t
             && (!request.TypedRequest
                 || typeof(T).IsValueType
-                || value.GetType() == typeof(T)))
+                || value.GetType() == typeof(T)
+                || value.GetType() == resolvedDerivedType))
         {
             @object = t;
             return true;

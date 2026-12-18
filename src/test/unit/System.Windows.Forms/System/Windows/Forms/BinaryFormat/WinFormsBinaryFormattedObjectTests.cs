@@ -56,6 +56,8 @@ public class WinFormsBinaryFormattedObjectTests
         var (isJsonData, isValidType) = record.TryGetObjectFromJson<int>(resolver, out _);
 
         (isJsonData, isValidType) = record.TryGetObjectFromJson(resolver, out SimpleTestData? result);
+        isJsonData.Should().BeTrue();
+        isValidType.Should().BeTrue();
 
         SimpleTestData deserialized = result.Should().BeOfType<SimpleTestData>().Which;
         deserialized.Should().BeEquivalentTo(testData);
